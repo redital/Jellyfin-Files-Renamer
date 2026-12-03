@@ -539,3 +539,38 @@ async def reset_processed() -> dict[str, Any]:
     processed_map.clear()
     persist_state("reset_processed")
     return {"status": "ok", "processed_count": 0}
+
+@app.post("/reset-pending")
+async def reset_pending() -> dict[str, Any]:
+    if scan_state.running:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Impossibile resettare i pending mentre una scansione è in corso.",
+        )
+    proposed_items.clear()
+    errors_items.clear()
+    persist_state("reset_pending")
+    return {
+        "status": "ok",
+        "pending_count": 0,
+        "errors_count": 0,
+    }
+
+
+@app.post("/reset-all")
+async def reset_all() -> dict[str, Any]:
+    if scan_state.running:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Impossibile resettare lo stato mentre una scansione è in corso.",
+        )
+    processed_map.clear()
+    proposed_items.clear()
+    errors_items.clear()
+    persist_state("reset_all")
+    return {
+        "status": "ok",
+        "processed_count": 0,
+        "pending_count": 0,
+        "errors_count": 0,
+    }
