@@ -1,0 +1,163 @@
+from __future__ import annotations
+
+import asyncio
+import json
+import shutil
+from pydantic import ValidationError
+import httpx
+
+from .config import (
+    DRY_RUN,
+    OLLAMA_MODEL,
+    OLLAMA_TIMEOUT,
+    OLLAMA_URL,
+    SAVE_EVERY,
+    SCAN_INTERVAL_SECONDS,
+    load_runtime_config,
+    logger,
+)
+from .media import build_target_path, discover_media_files
+from .models import ScanStatus
+from .ollama import ask_ollama
+from .storage import (
+    errors_items,
+    file_signature,
+    is_already_processed,
+    persist_state,
+    processed_map,
+    proposed_items,
+    utc_now_iso,
+)
+
+scan_lock = asyncio.Lock()
+stop_event = asyncio.Event()
+scan_state = ScanStatus()
+
+
+async def run_scan(trigger: str = "manual") -> None:
+    async with scan_lock:
+        # Ricarica config.yaml ad ogni inizio scansione
+        runtime_cfg = load_runtime_config()
+
+        logger.info(
+            "Avvio scansione (trigger=%s, DRY_RUN=%s, OLLAMA_URL=%s, MODEL=%s, SAVE_EVERY=%d)",
+            trigger,
+            DRY_RUN,
+            OLLAMA_URL,
+            OLLAMA_MODEL,
+            SAVE_EVERY,
+        )
+
+        files = discover_media_files()
+        scan_state.running = True
+        scan_state.started_at = utc_now_iso()
+        scan_state.finished_at = None
+        scan_state.total_files = len(files)
+        scan_state.processed_in_run = 0
+        scan_state.skipped_already_processed = 0
+        scan_state.proposed_count = 0
+        scan_state.applied_count = 0
+        scan_state.errors_count = 0
+        scan_state.current_file = None
+        scan_state.last_error = None
+
+        persist_state("start")
+
+        try:
+            async with httpx.AsyncClient(timeout=OLLAMA_TIMEOUT) as client:
+                for idx, (category_hint, src) in enumerate(files, start=1):
+                    if stop_event.is_set():
+                        logger.warning("Interruzione richiesta durante la scansione.")
+                        break
+
+                    scan_state.current_file = str(src)
+
+                    if not src.exists():
+                        continue
+
+                    sig = file_signature(src)
+                    if is_already_processed(src, sig):
+                        scan_state.skipped_already_processed += 1
+                        continue
+
+                    try:
+                        parsed = await ask_ollama(client, category_hint, src, runtime_cfg)
+                        target = build_target_path(category_hint, src, parsed)
+
+                        if target != src:
+                            action_record = {
+                                "from": str(src),
+                                "to": str(target),
+                                "dry_run": DRY_RUN,
+                                "parsed": parsed.model_dump(),
+                                "timestamp": utc_now_iso(),
+                            }
+
+                            if DRY_RUN:
+                                proposed_items.append(action_record)
+                                scan_state.proposed_count += 1
+                                logger.info("[DRY_RUN] Proposta: '%s' -> '%s'", src, target)
+                            else:
+                                target.parent.mkdir(parents=True, exist_ok=True)
+                                shutil.move(str(src), str(target))
+                                action_record["applied"] = True
+                                proposed_items.append(action_record)
+                                scan_state.applied_count += 1
+                                logger.info("[APPLIED] Spostato: '%s' -> '%s'", src, target)
+                                sig = file_signature(target)
+                                processed_map[str(target)] = {
+                                    **sig,
+                                    "moved_from": str(src),
+                                    "processed_at": utc_now_iso(),
+                                }
+                        else:
+                            logger.debug("File già conforme al percorso target: %s", src)
+
+                        processed_map[str(src)] = {
+                            **sig,
+                            "target": str(target),
+                            "processed_at": utc_now_iso(),
+                        }
+                        scan_state.processed_in_run += 1
+
+                    except (httpx.HTTPError, json.JSONDecodeError, ValidationError, ValueError, OSError) as exc:
+                        err_msg = f"{type(exc).__name__}: {exc}"
+                        logger.error("Errore su '%s': %s", src, err_msg)
+                        scan_state.errors_count += 1
+                        scan_state.last_error = err_msg
+                        errors_items.append(
+                            {
+                                "file": str(src),
+                                "error": err_msg,
+                                "timestamp": utc_now_iso(),
+                            }
+                        )
+
+                    if idx % SAVE_EVERY == 0:
+                        persist_state(f"batch_{idx}")
+
+        finally:
+            scan_state.current_file = None
+            scan_state.running = False
+            scan_state.finished_at = utc_now_iso()
+            persist_state("finished")
+            logger.info(
+                "Scansione terminata: total=%d, processed=%d, skipped=%d, proposed=%d, applied=%d, errors=%d",
+                scan_state.total_files,
+                scan_state.processed_in_run,
+                scan_state.skipped_already_processed,
+                scan_state.proposed_count,
+                scan_state.applied_count,
+                scan_state.errors_count,
+            )
+
+
+async def periodic_scanner_loop() -> None:
+    if SCAN_INTERVAL_SECONDS <= 0:
+        return
+    while not stop_event.is_set():
+        try:
+            await asyncio.wait_for(stop_event.wait(), timeout=SCAN_INTERVAL_SECONDS)
+        except asyncio.TimeoutError:
+            if not scan_state.running:
+                await run_scan(trigger="interval")
