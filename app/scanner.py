@@ -12,7 +12,6 @@ from .config import (
     OLLAMA_TIMEOUT,
     OLLAMA_URL,
     SAVE_EVERY,
-    SCAN_INTERVAL_SECONDS,
     load_runtime_config,
     logger,
 )
@@ -37,6 +36,7 @@ scan_state = ScanStatus()
 async def run_scan(trigger: str = "manual") -> None:
     async with scan_lock:
         # Ricarica config.yaml ad ogni inizio scansione
+        stop_event.clear()
         runtime_cfg = load_runtime_config()
 
         logger.info(
@@ -151,13 +151,3 @@ async def run_scan(trigger: str = "manual") -> None:
                 scan_state.errors_count,
             )
 
-
-async def periodic_scanner_loop() -> None:
-    if SCAN_INTERVAL_SECONDS <= 0:
-        return
-    while not stop_event.is_set():
-        try:
-            await asyncio.wait_for(stop_event.wait(), timeout=SCAN_INTERVAL_SECONDS)
-        except asyncio.TimeoutError:
-            if not scan_state.running:
-                await run_scan(trigger="interval")

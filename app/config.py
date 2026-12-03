@@ -22,7 +22,6 @@ DATA_DIR = Path(os.getenv("DATA_DIR", "/app/data"))
 CONFIG_FILE = Path(os.getenv("CONFIG_FILE", str(DATA_DIR / "config.yaml")))
 
 DRY_RUN = os.getenv("DRY_RUN", "true").lower() in ("1", "true", "yes", "on")
-SCAN_INTERVAL_SECONDS = int(os.getenv("SCAN_INTERVAL_SECONDS", "3600"))
 
 VIDEO_EXTENSIONS = {".mkv", ".mp4", ".avi", ".m4v", ".webm"}
 PROCESSED_FILE = DATA_DIR / "processed.json"

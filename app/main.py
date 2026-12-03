@@ -18,7 +18,7 @@ from .config import (
     load_runtime_config,
     logger,
 )
-from .scanner import periodic_scanner_loop, run_scan, scan_state, stop_event
+from .scanner import run_scan, scan_state, stop_event
 from .storage import (
     errors_items,
     init_storage,
@@ -50,12 +50,9 @@ async def lifespan(app: FastAPI):
         except NotImplementedError:
             pass
 
-    bg_task = asyncio.create_task(periodic_scanner_loop())
     yield
 
     stop_event.set()
-    if not bg_task.done():
-        bg_task.cancel()
     persist_state("shutdown")
 
 
@@ -93,6 +90,20 @@ async def trigger_scan() -> dict[str, Any]:
         "message": "Scansione avviata in background.",
         "dry_run": DRY_RUN,
         "save_every": SAVE_EVERY,
+    }
+
+
+@app.post("/scan/stop")
+async def stop_scan() -> dict[str, Any]:
+    if not scan_state.running:
+        return {
+            "status": "not_running",
+            "message": "Nessuna scansione in corso.",
+        }
+    stop_event.set()
+    return {
+        "status": "stopping",
+        "message": "Segnale di stop inviato alla scansione in corso.",
     }
 
 

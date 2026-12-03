@@ -10,7 +10,6 @@ services:
       - SERIE_DIR=/media/archivio/ANIME/Serie
       - FILM_DIR=/media/archivio/ANIME/Film
       - DRY_RUN=true
-      - SCAN_INTERVAL_SECONDS=3600
     volumes:
       - /srv/dev-disk-by-uuid-XXXX/Archivio/ANIME/Serie:/media/archivio/ANIME/Serie
       - /srv/dev-disk-by-uuid-XXXX/Archivio/ANIME/Film:/media/archivio/ANIME/Film
