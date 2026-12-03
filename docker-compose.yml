@@ -1,0 +1,19 @@
+services:
+  anime-renamer:
+    build: .
+    container_name: anime-renamer
+    restart: unless-stopped
+    environment:
+      - TZ=Europe/Rome
+      - OLLAMA_URL=http://192.168.1.50:11434
+      - OLLAMA_MODEL=qwen2.5:7b
+      - SERIE_DIR=/media/archivio/ANIME/Serie
+      - FILM_DIR=/media/archivio/ANIME/Film
+      - DRY_RUN=true
+      - SCAN_INTERVAL_SECONDS=3600
+    volumes:
+      - /srv/dev-disk-by-uuid-XXXX/Archivio/ANIME/Serie:/media/archivio/ANIME/Serie
+      - /srv/dev-disk-by-uuid-XXXX/Archivio/ANIME/Film:/media/archivio/ANIME/Film
+      - ./data:/app/data
+    ports:
+      - "8088:8000"
