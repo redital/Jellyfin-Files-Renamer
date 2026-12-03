@@ -190,25 +190,71 @@ def extract_json_block(raw_text: str) -> str:
 # ---------------------------------------------------------------------------
 # Chiamata a Ollama con logging della risposta
 # ---------------------------------------------------------------------------
+def clean_parsed_media(parsed: ParsedMedia) -> ParsedMedia:
+    """Rimuove falsi titoli episodio che ripetono il titolo della serie o codici tipo 1x02 / S01E02."""
+    if parsed.titolo_episodio:
+        ep_title = parsed.titolo_episodio.strip()
+        series_lower = parsed.titolo.strip().lower()
+        ep_lower = ep_title.lower()
+
+        # Scarta se è uguale al titolo della serie o contiene codici episodio grezzi
+        if (
+            ep_lower == series_lower
+            or re.search(r"\b\d{1,2}x\d{1,3}\b", ep_lower)
+            or re.search(r"\bs\d{1,2}e\d{1,3}\b", ep_lower)
+            or re.match(r"^(episodio|episode|ep\.?)\s*\d+$", ep_lower)
+            or ep_lower in {"sub ita", "dub ita", "ita", "ova", "oav"}
+        ):
+            parsed.titolo_episodio = None
+
+    if parsed.versione:
+        v = parsed.versione.strip().upper()
+        if v in {"SUB", "SUB-ITA", "SUB_ITA"}:
+            parsed.versione = "SUB ITA"
+        elif v in {"DUB", "DUB-ITA", "DUB_ITA"}:
+            parsed.versione = "DUB ITA"
+
+    return parsed
+
+
 async def ask_ollama(client: httpx.AsyncClient, category_hint: Literal["serie", "film"], src: Path) -> ParsedMedia:
-    system_prompt = (
-        "Sei un parser di file anime per Jellyfin. Rispondi ESCLUSIVAMENTE con un oggetto JSON valido, "
-        "senza testo aggiuntivo o commenti. Schema richiesto:\n"
-        '{"categoria":"serie|film","titolo":"string","anno":null,"stagione":1,"episodio":1,'
-        '"titolo_episodio":null,"versione":null}'
-    )
+    system_prompt = """Sei un parser di nomi file anime per Jellyfin.
+Estrai i metadati dal nome file e dal percorso padre rispettando queste regole:
+1. "categoria": "serie" o "film" (usa il suggerimento della cartella, salvo evidente errore).
+2. "titolo": nome pulito dell'anime senza tag fansub (@AScN1, [SubITA], ecc.), risoluzione (1080p, 720p), codec (x264, HEVC) o codici episodio.
+3. "anno": anno a 4 cifre solo se esplicitamente presente nel nome file o cartella, altrimenti null.
+4. "stagione": numero intero della stagione (default 1 per le serie se non specificato; null per i film).
+5. "episodio": numero intero dell'episodio per le serie (es. da "1x04" -> stagione 1, episodio 4; da "Ep 12" -> episodio 12); null per i film.
+6. "titolo_episodio": SOLO se nel file c'è un vero titolo specifico del singolo episodio. Deve essere SEMPRE null se il nome contiene solo tag gruppo, codici (es. "1x02"), il titolo della serie o la lingua.
+7. "versione": normalizza lingua/sottotitoli se presenti (es. "SUB ITA", "DUB ITA", "ITA"), altrimenti null.
+
+Esempi:
+Input: cartella="serie", file="@AScN1 1x02 Love Stage SUB ITA.mp4"
+Output: {"categoria":"serie","titolo":"Love Stage","anno":null,"stagione":1,"episodio":2,"titolo_episodio":null,"versione":"SUB ITA"}
+
+Input: cartella="serie", file="[FANSUB] Demon Slayer - S02E05 - Un sogno che non finisce [1080p][ITA].mkv"
+Output: {"categoria":"serie","titolo":"Demon Slayer","anno":null,"stagione":2,"episodio":5,"titolo_episodio":"Un sogno che non finisce","versione":"ITA"}
+
+Input: cartella="film", file="Your Name (2016) [1080p] DUB ITA.mkv"
+Output: {"categoria":"film","titolo":"Your Name","anno":2016,"stagione":null,"episodio":null,"titolo_episodio":null,"versione":"DUB ITA"}"""
+
+    # Passiamo anche il nome della cartella padre immediata (es. "Love Stage") perché aiuta molto
+    parent_folder = src.parent.name
     user_prompt = (
         f"Categoria cartella: {category_hint}\n"
-        f"Percorso file: {src}\n"
-        f"Nome file: {src.name}\n"
-        "Estrai i metadati principali. Se presente versione lingua/sottotitoli (es. SUB ITA, DUB ITA, ITA), "
-        "mettila in 'versione', altrimenti null."
+        f"Cartella padre: {parent_folder}\n"
+        f"Nome file: {src.name}"
     )
 
     payload = {
         "model": OLLAMA_MODEL,
         "stream": False,
-        "format": "json",
+        "format": ParsedMedia.model_json_schema(),
+        "options": {
+            "temperature": 0.1,
+            "top_p": 0.1,
+            "num_predict": 120,
+        },
         "messages": [
             {"role": "system", "content": system_prompt},
             {"role": "user", "content": user_prompt},
@@ -228,12 +274,12 @@ async def ask_ollama(client: httpx.AsyncClient, category_hint: Literal["serie", 
     json_str = extract_json_block(content)
     parsed_dict = json.loads(json_str)
     parsed = ParsedMedia.model_validate(parsed_dict)
+    parsed = clean_parsed_media(parsed)
 
     if LOG_OLLAMA_RESPONSES:
         logger.info("Ollama parsed per '%s': %s", src.name, parsed.model_dump())
 
     return parsed
-
 
 # ---------------------------------------------------------------------------
 # Persistenza incrementale dello stato
