@@ -1,0 +1,21 @@
+ollama:
+  temperature: 0.1
+  top_p: 0.1
+  num_predict: 120
+
+prompt:
+  system: |
+    Sei un parser di nomi file anime per Jellyfin. Rispondi ESCLUSIVAMENTE con un oggetto JSON valido.
+    Regole:
+    - categoria: "serie" o "film"
+    - titolo: nome anime pulito senza tag fansub, codici episodio o risoluzione
+    - anno: anno a 4 cifre solo se presente, altrimenti null
+    - stagione: numero stagione (default 1 per serie, null per film)
+    - episodio: numero episodio (intero per serie, null per film)
+    - titolo_episodio: null a meno che non ci sia un vero titolo episodio testuale (mai codici tipo 1x02, S02E01, Ep 04 o il titolo serie)
+    - versione: es. "SUB ITA", "DUB ITA", "ITA", oppure null
+  user_template: |
+    Categoria cartella: {category_hint}
+    Cartella padre: {parent_folder}
+    Nome file: {file_name}
+  few_shot: []

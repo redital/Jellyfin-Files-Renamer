@@ -11,9 +11,77 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Literal
 
+import yaml
+
 import httpx
 from fastapi import FastAPI, HTTPException, status
 from pydantic import BaseModel, Field, ValidationError
+
+CONFIG_FILE = Path(os.getenv("CONFIG_FILE", str(DATA_DIR / "config.yaml")))
+
+DEFAULT_SYSTEM_PROMPT = (
+    "Sei un parser di nomi file anime per Jellyfin. Rispondi ESCLUSIVAMENTE con un oggetto JSON valido, "
+    "senza testo aggiuntivo o commenti. Schema richiesto:\n"
+    '{"categoria":"serie|film","titolo":"string","anno":null,"stagione":1,"episodio":1,'
+    '"titolo_episodio":null,"versione":null}'
+)
+
+DEFAULT_USER_TEMPLATE = (
+    "Categoria cartella: {category_hint}\n"
+    "Cartella padre: {parent_folder}\n"
+    "Nome file: {file_name}"
+)
+
+DEFAULT_OLLAMA_OPTIONS: dict[str, Any] = {
+    "temperature": 0.1,
+    "top_p": 0.1,
+    "num_predict": 120,
+}
+
+
+def load_runtime_config() -> dict[str, Any]:
+    cfg: dict[str, Any] = {
+        "system_prompt": DEFAULT_SYSTEM_PROMPT,
+        "user_template": DEFAULT_USER_TEMPLATE,
+        "few_shot": [],
+        "options": dict(DEFAULT_OLLAMA_OPTIONS),
+    }
+
+    if not CONFIG_FILE.exists():
+        logger.debug("File config YAML non trovato (%s), uso configurazione predefinita.", CONFIG_FILE)
+        return cfg
+
+    try:
+        with CONFIG_FILE.open("r", encoding="utf-8") as f:
+            raw = yaml.safe_load(f) or {}
+    except Exception as exc:
+        logger.warning("Errore nel leggere %s (%s), mantengo i default.", CONFIG_FILE, exc)
+        return cfg
+
+    if not isinstance(raw, dict):
+        logger.warning("Formato non valido in %s (atteso mapping YAML), mantengo i default.", CONFIG_FILE)
+        return cfg
+
+    prompt_cfg = raw.get("prompt")
+    if isinstance(prompt_cfg, dict):
+        if isinstance(prompt_cfg.get("system"), str) and prompt_cfg["system"].strip():
+            cfg["system_prompt"] = prompt_cfg["system"].strip()
+        if isinstance(prompt_cfg.get("user_template"), str) and prompt_cfg["user_template"].strip():
+            cfg["user_template"] = prompt_cfg["user_template"].strip()
+        if isinstance(prompt_cfg.get("few_shot"), list):
+            cfg["few_shot"] = prompt_cfg["few_shot"]
+
+    ollama_cfg = raw.get("ollama")
+    if isinstance(ollama_cfg, dict):
+        opts = dict(DEFAULT_OLLAMA_OPTIONS)
+        if isinstance(ollama_cfg.get("options"), dict):
+            opts.update(ollama_cfg["options"])
+        for k in ("temperature", "top_p", "num_predict", "top_k", "repeat_penalty"):
+            if k in ollama_cfg and ollama_cfg[k] is not None:
+                opts[k] = ollama_cfg[k]
+        cfg["options"] = opts
+
+    return cfg
 
 # ---------------------------------------------------------------------------
 # Configurazione tramite variabili d'ambiente
@@ -217,48 +285,43 @@ def clean_parsed_media(parsed: ParsedMedia) -> ParsedMedia:
     return parsed
 
 
-async def ask_ollama(client: httpx.AsyncClient, category_hint: Literal["serie", "film"], src: Path) -> ParsedMedia:
-    system_prompt = """Sei un parser di nomi file anime per Jellyfin.
-Estrai i metadati dal nome file e dal percorso padre rispettando queste regole:
-1. "categoria": "serie" o "film" (usa il suggerimento della cartella, salvo evidente errore).
-2. "titolo": nome pulito dell'anime senza tag fansub (@AScN1, [SubITA], ecc.), risoluzione (1080p, 720p), codec (x264, HEVC) o codici episodio.
-3. "anno": anno a 4 cifre solo se esplicitamente presente nel nome file o cartella, altrimenti null.
-4. "stagione": numero intero della stagione (default 1 per le serie se non specificato; null per i film).
-5. "episodio": numero intero dell'episodio per le serie (es. da "1x04" -> stagione 1, episodio 4; da "Ep 12" -> episodio 12); null per i film.
-6. "titolo_episodio": SOLO se nel file c'è un vero titolo specifico del singolo episodio. Deve essere SEMPRE null se il nome contiene solo tag gruppo, codici (es. "1x02"), il titolo della serie o la lingua.
-7. "versione": normalizza lingua/sottotitoli se presenti (es. "SUB ITA", "DUB ITA", "ITA"), altrimenti null.
+async def ask_ollama(
+    client: httpx.AsyncClient,
+    category_hint: Literal["serie", "film"],
+    src: Path,
+    runtime_cfg: dict[str, Any] | None = None,
+) -> ParsedMedia:
+    cfg = runtime_cfg or load_runtime_config()
+    system_prompt: str = cfg["system_prompt"]
+    few_shot: list[Any] = cfg.get("few_shot") or []
+    options: dict[str, Any] = cfg.get("options") or DEFAULT_OLLAMA_OPTIONS
 
-Esempi:
-Input: cartella="serie", file="@AScN1 1x02 Love Stage SUB ITA.mp4"
-Output: {"categoria":"serie","titolo":"Love Stage","anno":null,"stagione":1,"episodio":2,"titolo_episodio":null,"versione":"SUB ITA"}
+    user_template: str = cfg.get("user_template") or DEFAULT_USER_TEMPLATE
+    template_vars = {
+        "category_hint": category_hint,
+        "parent_folder": src.parent.name,
+        "file_name": src.name,
+        "full_path": str(src),
+    }
+    try:
+        user_prompt = user_template.format(**template_vars)
+    except KeyError as exc:
+        logger.warning("Segnaposto non valido in user_template (%s), uso template predefinito.", exc)
+        user_prompt = DEFAULT_USER_TEMPLATE.format(**template_vars)
 
-Input: cartella="serie", file="[FANSUB] Demon Slayer - S02E05 - Un sogno che non finisce [1080p][ITA].mkv"
-Output: {"categoria":"serie","titolo":"Demon Slayer","anno":null,"stagione":2,"episodio":5,"titolo_episodio":"Un sogno che non finisce","versione":"ITA"}
+    messages: list[dict[str, str]] = [{"role": "system", "content": system_prompt}]
+    for item in few_shot:
+        if isinstance(item, dict) and "user" in item and "assistant" in item:
+            messages.append({"role": "user", "content": str(item["user"])})
+            messages.append({"role": "assistant", "content": str(item["assistant"])})
+    messages.append({"role": "user", "content": user_prompt})
 
-Input: cartella="film", file="Your Name (2016) [1080p] DUB ITA.mkv"
-Output: {"categoria":"film","titolo":"Your Name","anno":2016,"stagione":null,"episodio":null,"titolo_episodio":null,"versione":"DUB ITA"}"""
-
-    # Passiamo anche il nome della cartella padre immediata (es. "Love Stage") perché aiuta molto
-    parent_folder = src.parent.name
-    user_prompt = (
-        f"Categoria cartella: {category_hint}\n"
-        f"Cartella padre: {parent_folder}\n"
-        f"Nome file: {src.name}"
-    )
-
-    payload = {
+    payload: dict[str, Any] = {
         "model": OLLAMA_MODEL,
         "stream": False,
         "format": ParsedMedia.model_json_schema(),
-        "options": {
-            "temperature": 0.1,
-            "top_p": 0.1,
-            "num_predict": 120,
-        },
-        "messages": [
-            {"role": "system", "content": system_prompt},
-            {"role": "user", "content": user_prompt},
-        ],
+        "options": options,
+        "messages": messages,
     }
 
     resp = await client.post(f"{OLLAMA_URL}/api/chat", json=payload)
@@ -573,4 +636,16 @@ async def reset_all() -> dict[str, Any]:
         "processed_count": 0,
         "pending_count": 0,
         "errors_count": 0,
+    }
+
+@app.post("/reload-config")
+async def reload_config() -> dict[str, Any]:
+    cfg = load_runtime_config()
+    return {
+        "status": "ok",
+        "config_file": str(CONFIG_FILE),
+        "exists": CONFIG_FILE.exists(),
+        "options": cfg["options"],
+        "few_shot_count": len(cfg["few_shot"]),
+        "system_prompt_preview": cfg["system_prompt"][:160],
     }
