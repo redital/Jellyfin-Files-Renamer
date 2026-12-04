@@ -131,6 +131,7 @@ async def refine_for_anidb(
     src: Path,
     parsed: ParsedMedia,
     runtime_cfg: dict[str, Any] | None = None,
+    category_hint: Literal["serie", "film"] | None = None,
 ) -> ParsedMedia:
     cfg = runtime_cfg or load_runtime_config()
     step_cfg: dict[str, Any] = cfg.get("anidb_step") or {}
@@ -210,7 +211,7 @@ async def refine_for_anidb(
             "episodio": anidb_data.episodio,
         }
     )
-    merged = clean_parsed_media(merged, src=src)
+    merged = clean_parsed_media(merged, src=src, category_hint=category_hint)
 
     if LOG_OLLAMA_RESPONSES:
         logger.info("AniDB step merged per '%s': %s", src.name, merged.model_dump())

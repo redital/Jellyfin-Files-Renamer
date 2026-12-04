@@ -19,7 +19,7 @@ from .config import (
 )
 from .media import build_target_path, discover_media_files
 from .models import ScanStatus
-from .ollama import ask_ollama
+from .ollama import ask_ollama, refine_for_anidb
 from .storage import (
     errors_items,
     file_signature,
@@ -104,6 +104,13 @@ async def run_scan(trigger: str = "manual") -> None:
 
                     try:
                         parsed = await ask_ollama(client, category_hint, src, runtime_cfg)
+                        parsed = await refine_for_anidb(
+                            client,
+                            src,
+                            parsed,
+                            runtime_cfg,
+                            category_hint=category_hint,
+                        )
                         raw_target = build_target_path(category_hint, src, parsed)
                         target = _deduplicate_target(raw_target, planned_targets, src)
 
