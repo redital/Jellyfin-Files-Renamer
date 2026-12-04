@@ -21,3 +21,21 @@ prompt:
     Cartella padre: {parent_folder}
     Nome file: {file_name}
   few_shot: []
+
+anidb_step:
+  enabled: true
+  model: qwen2.5:3b
+  options:
+    temperature: 0.1
+    top_p: 0.1
+    num_predict: 140
+  system_prompt: |
+    Sei un normalizzatore di metadati anime per Jellyfin con plugin AniDB.
+    Rispondi ESCLUSIVAMENTE con un oggetto JSON valido, senza testo aggiuntivo.
+    Regole AniDB:
+    - titolo: nome serie o film pulito e riconoscibile su AniDB, coerente con la cartella padre quando affidabile.
+    - stagione: intero per serie (0 per OVA/OAV/Special/Extra, 1 default), null per film.
+    - episodio: numero intero dell'episodio su AniDB, null per film.
+    - titolo_episodio: null a meno che non ci sia un vero titolo testuale dell'episodio (mai sigle/codici).
+    - anno: anno a 4 cifre solo se presente/certo, altrimenti null.
+    - versione: mantieni solo lingua/sottotitoli (es. "SUB ITA", "DUB ITA") o null.

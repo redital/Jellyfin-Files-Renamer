@@ -29,6 +29,12 @@ VIDEO_EXTENSIONS = {".mkv", ".mp4", ".avi", ".m4v", ".webm"}
 PROCESSED_FILE = DATA_DIR / "processed.json"
 PENDING_FILE = DATA_DIR / "pending_actions.json"
 
+ANIDB_STEP_ENABLED = os.getenv("ANIDB_STEP_ENABLED", "true").lower() in ("1", "true", "yes", "on")
+ANIDB_STEP_MODEL = os.getenv("ANIDB_STEP_MODEL", OLLAMA_MODEL)
+ANIDB_STEP_TEMPERATURE = float(os.getenv("ANIDB_STEP_TEMPERATURE", "0.1"))
+ANIDB_STEP_TOP_P = float(os.getenv("ANIDB_STEP_TOP_P", "0.1"))
+ANIDB_STEP_NUM_PREDICT = int(os.getenv("ANIDB_STEP_NUM_PREDICT", "80"))
+
 # Setup Logging centralizzato
 logging.basicConfig(
     level=getattr(logging, LOG_LEVEL, logging.INFO),
@@ -56,6 +62,19 @@ DEFAULT_OLLAMA_OPTIONS: dict[str, Any] = {
     "top_p": 0.1,
     "num_predict": 120,
 }
+
+DEFAULT_ANIDB_SYSTEM_PROMPT = (
+    "Sei un assistente per il riconoscimento su AniDB. "
+    "Rispondi ESCLUSIVAMENTE con un oggetto JSON valido con i soli campi richiesti: "
+    '{"categoria":"serie|film","titolo":"string","stagione":1,"episodio":1}. '
+    "Non toccare altri dati. Usa la cartella padre come riferimento principale per il titolo "
+    "(0 per OVA/Special, null per stagione/episodio solo se film)."
+)
+DEFAULT_ANIDB_USER_TEMPLATE = (
+    "Cartella padre: {parent_folder}\n"
+    "Nome file: {file_name}\n"
+    "Attuali: categoria={categoria}, titolo={titolo}, stagione={stagione}, episodio={episodio}"
+)
 
 
 def load_runtime_config() -> dict[str, Any]:
@@ -112,4 +131,35 @@ def load_runtime_config() -> dict[str, Any]:
     else:
         cfg["timeout_retries"] = OLLAMA_TIMEOUT_RETRIES
         cfg["retry_delay"] = OLLAMA_RETRY_DELAY
+
+    cfg["anidb_step"] = {
+        "enabled": ANIDB_STEP_ENABLED,
+        "model": ANIDB_STEP_MODEL,
+        "system_prompt": DEFAULT_ANIDB_SYSTEM_PROMPT,
+        "user_template": DEFAULT_ANIDB_USER_TEMPLATE,
+        "options": {
+            "temperature": ANIDB_STEP_TEMPERATURE,
+            "top_p": ANIDB_STEP_TOP_P,
+            "num_predict": ANIDB_STEP_NUM_PREDICT,
+        },
+    }
+
+    anidb_cfg = raw.get("anidb_step")
+    if isinstance(anidb_cfg, dict):
+        if "enabled" in anidb_cfg and anidb_cfg["enabled"] is not None:
+            cfg["anidb_step"]["enabled"] = bool(anidb_cfg["enabled"])
+        if isinstance(anidb_cfg.get("model"), str) and anidb_cfg["model"].strip():
+            cfg["anidb_step"]["model"] = anidb_cfg["model"].strip()
+        if isinstance(anidb_cfg.get("system_prompt"), str) and anidb_cfg["system_prompt"].strip():
+            cfg["anidb_step"]["system_prompt"] = anidb_cfg["system_prompt"].strip()
+        if isinstance(anidb_cfg.get("user_template"), str) and anidb_cfg["user_template"].strip():
+            cfg["anidb_step"]["user_template"] = anidb_cfg["user_template"].strip()
+        if isinstance(anidb_cfg.get("options"), dict):
+            for opt_key in ("temperature", "top_p", "num_predict", "top_k", "repeat_penalty"):
+                if opt_key in anidb_cfg["options"] and anidb_cfg["options"][opt_key] is not None:
+                    cfg["anidb_step"]["options"][opt_key] = anidb_cfg["options"][opt_key]
+        for opt_key in ("temperature", "top_p", "num_predict"):
+            if opt_key in anidb_cfg and anidb_cfg[opt_key] is not None:
+                cfg["anidb_step"]["options"][opt_key] = anidb_cfg[opt_key]
+                
     return cfg

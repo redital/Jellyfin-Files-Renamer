@@ -173,6 +173,7 @@ async def reload_config() -> dict[str, Any]:
         "exists": CONFIG_FILE.exists(),
         "options": cfg["options"],
         "few_shot_count": len(cfg["few_shot"]),
+        "few_shot": cfg["few_shot"],
         "system_prompt": cfg["system_prompt"],
         "user_template": cfg["user_template"],
     }
