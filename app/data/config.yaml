@@ -2,6 +2,8 @@ ollama:
   temperature: 0.1
   top_p: 0.1
   num_predict: 120
+  timeout_retries: 2
+  retry_delay: 2.0
 
 prompt:
   system: |

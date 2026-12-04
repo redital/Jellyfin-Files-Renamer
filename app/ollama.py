@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import json
 import re
 from pathlib import Path
@@ -12,6 +13,8 @@ from .config import (
     DEFAULT_USER_TEMPLATE,
     LOG_OLLAMA_RESPONSES,
     OLLAMA_MODEL,
+    OLLAMA_RETRY_DELAY,
+    OLLAMA_TIMEOUT_RETRIES,
     OLLAMA_URL,
     load_runtime_config,
     logger,
@@ -71,8 +74,30 @@ async def ask_ollama(
         "messages": messages,
     }
 
-    resp = await client.post(f"{OLLAMA_URL}/api/chat", json=payload)
-    resp.raise_for_status()
+    max_retries = int(cfg.get("timeout_retries", OLLAMA_TIMEOUT_RETRIES))
+    base_delay = float(cfg.get("retry_delay", OLLAMA_RETRY_DELAY))
+
+    resp: httpx.Response | None = None
+    for attempt in range(max_retries + 1):
+        try:
+            resp = await client.post(f"{OLLAMA_URL}/api/chat", json=payload)
+            resp.raise_for_status()
+            break
+        except httpx.TimeoutException as exc:
+            if attempt >= max_retries:
+                raise
+            delay = base_delay * (attempt + 1)
+            logger.warning(
+                "Timeout Ollama su '%s' (%s), tentativo %d/%d tra %.1fs...",
+                src.name,
+                type(exc).__name__,
+                attempt + 1,
+                max_retries,
+                delay,
+            )
+            await asyncio.sleep(delay)
+
+    assert resp is not None
     data = resp.json()
 
     content = (data.get("message") or {}).get("content", "")
@@ -84,7 +109,7 @@ async def ask_ollama(
     json_str = extract_json_block(content)
     parsed_dict = json.loads(json_str)
     parsed = ParsedMedia.model_validate(parsed_dict)
-    parsed = clean_parsed_media(parsed)
+    parsed = clean_parsed_media(parsed, src=src)
 
     if LOG_OLLAMA_RESPONSES:
         logger.info("Ollama parsed per '%s': %s", src.name, parsed.model_dump())

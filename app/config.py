@@ -15,6 +15,8 @@ OLLAMA_TIMEOUT = float(os.getenv("OLLAMA_TIMEOUT", "180.0"))
 
 OLLAMA_URL = os.getenv("OLLAMA_URL", "http://192.168.1.26:11434").rstrip("/")
 OLLAMA_MODEL = os.getenv("OLLAMA_MODEL", "qwen2.5:3b")
+OLLAMA_TIMEOUT_RETRIES = max(0, int(os.getenv("OLLAMA_TIMEOUT_RETRIES", "2")))
+OLLAMA_RETRY_DELAY = max(0.0, float(os.getenv("OLLAMA_RETRY_DELAY", "2.0")))
 
 SERIE_DIR = Path(os.getenv("SERIE_DIR", "/media/Archivio/ANIME/Serie"))
 FILM_DIR = Path(os.getenv("FILM_DIR", "/media/Archivio/ANIME/Film"))
@@ -98,4 +100,16 @@ def load_runtime_config() -> dict[str, Any]:
                 opts[k] = ollama_cfg[k]
         cfg["options"] = opts
 
+        if "timeout_retries" in ollama_cfg and ollama_cfg["timeout_retries"] is not None:
+            cfg["timeout_retries"] = max(0, int(ollama_cfg["timeout_retries"]))
+        else:
+            cfg["timeout_retries"] = OLLAMA_TIMEOUT_RETRIES
+
+        if "retry_delay" in ollama_cfg and ollama_cfg["retry_delay"] is not None:
+            cfg["retry_delay"] = max(0.0, float(ollama_cfg["retry_delay"]))
+        else:
+            cfg["retry_delay"] = OLLAMA_RETRY_DELAY
+    else:
+        cfg["timeout_retries"] = OLLAMA_TIMEOUT_RETRIES
+        cfg["retry_delay"] = OLLAMA_RETRY_DELAY
     return cfg
