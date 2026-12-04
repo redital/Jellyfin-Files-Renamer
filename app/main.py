@@ -167,11 +167,18 @@ async def reset_all() -> dict[str, Any]:
 @app.post("/reload-config")
 async def reload_config() -> dict[str, Any]:
     cfg = load_runtime_config()
+    status_info = cfg.get("config_status") or {}
+    loaded = bool(status_info.get("loaded_from_file"))
     return {
-        "status": "ok",
+        "status": "ok" if loaded else "fallback_default",
+        "loaded_from_file": loaded,
+        "used_fallback": bool(status_info.get("used_fallback", not loaded)),
+        "error": status_info.get("error"),
         "config_file": str(CONFIG_FILE),
         "exists": CONFIG_FILE.exists(),
         "options": cfg["options"],
+        "pipeline": cfg["pipeline"],
+        "anidb_step": cfg["anidb_step"],
         "few_shot_count": len(cfg["few_shot"]),
         "few_shot": cfg["few_shot"],
         "system_prompt": cfg["system_prompt"],

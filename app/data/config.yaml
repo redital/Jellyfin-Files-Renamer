@@ -39,3 +39,13 @@ anidb_step:
     - titolo_episodio: null a meno che non ci sia un vero titolo testuale dell'episodio (mai sigle/codici).
     - anno: anno a 4 cifre solo se presente/certo, altrimenti null.
     - versione: mantieni solo lingua/sottotitoli (es. "SUB ITA", "DUB ITA") o null.
+
+pipeline:
+  - name: clean_input
+    enabled: true
+  - name: llm_parse
+    enabled: true
+  - name: anidb_refine
+    enabled: true
+  - name: clean_output
+    enabled: true

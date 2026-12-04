@@ -4,11 +4,13 @@ import asyncio
 import json
 import shutil
 from pathlib import Path
+from typing import Any, Literal
 
 import httpx
 from pydantic import ValidationError
 
 from .config import (
+    DEFAULT_PIPELINE,
     DRY_RUN,
     OLLAMA_MODEL,
     OLLAMA_TIMEOUT,
@@ -17,8 +19,9 @@ from .config import (
     load_runtime_config,
     logger,
 )
-from .media import build_target_path, discover_media_files
-from .models import ScanStatus
+
+from .media import build_target_path, clean_parsed_media, clean_text_for_llm, discover_media_files
+from .models import ParsedMedia, ScanStatus
 from .ollama import ask_ollama, refine_for_anidb
 from .storage import (
     errors_items,
@@ -103,14 +106,7 @@ async def run_scan(trigger: str = "manual") -> None:
                         continue
 
                     try:
-                        parsed = await ask_ollama(client, category_hint, src, runtime_cfg)
-                        parsed = await refine_for_anidb(
-                            client,
-                            src,
-                            parsed,
-                            runtime_cfg,
-                            category_hint=category_hint,
-                        )
+                        parsed = await execute_pipeline(client, category_hint, src, runtime_cfg)
                         raw_target = build_target_path(category_hint, src, parsed)
                         target = _deduplicate_target(raw_target, planned_targets, src)
 
@@ -180,3 +176,52 @@ async def run_scan(trigger: str = "manual") -> None:
                 scan_state.applied_count,
                 scan_state.errors_count,
             )
+
+async def execute_pipeline(
+    client: httpx.AsyncClient,
+    category_hint: Literal["serie", "film"],
+    src: Path,
+    runtime_cfg: dict[str, Any],
+) -> ParsedMedia:
+    steps: list[dict[str, Any]] = runtime_cfg.get("pipeline") or DEFAULT_PIPELINE
+    file_name_for_llm = src.name
+    parsed: ParsedMedia | None = None
+
+    for step in steps:
+        if not step.get("enabled", True):
+            continue
+        step_name = step.get("name")
+
+        if step_name == "clean_input":
+            file_name_for_llm = clean_text_for_llm(src.name) or src.name
+        elif step_name == "llm_parse":
+            parsed = await ask_ollama(
+                client,
+                category_hint,
+                src,
+                runtime_cfg,
+                file_name_override=file_name_for_llm,
+                apply_clean=False,
+            )
+        elif step_name == "anidb_refine":
+            if parsed is None:
+                raise ValueError("Step 'anidb_refine' configurato prima di 'llm_parse'")
+            parsed = await refine_for_anidb(
+                client,
+                src,
+                parsed,
+                runtime_cfg,
+                category_hint=category_hint,
+                apply_clean=False,
+            )
+        elif step_name == "clean_output":
+            if parsed is None:
+                raise ValueError("Step 'clean_output' configurato prima di 'llm_parse'")
+            parsed = clean_parsed_media(parsed, src=src, category_hint=category_hint)
+        else:
+            logger.warning("Step pipeline sconosciuto ignorato: %s", step_name)
+
+    if parsed is None:
+        raise ValueError("La pipeline non ha prodotto alcun risultato (step 'llm_parse' mancante o disabilitato)")
+
+    return parsed

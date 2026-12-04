@@ -76,6 +76,23 @@ DEFAULT_ANIDB_USER_TEMPLATE = (
     "Attuali: categoria={categoria}, titolo={titolo}, stagione={stagione}, episodio={episodio}"
 )
 
+DEFAULT_PIPELINE: list[dict[str, Any]] = [
+    {"name": "clean_input", "enabled": True},
+    {"name": "llm_parse", "enabled": True},
+    {"name": "anidb_refine", "enabled": ANIDB_STEP_ENABLED},
+    {"name": "clean_output", "enabled": True},
+]
+
+
+def _default_config_status() -> dict[str, Any]:
+    return {
+        "file": str(CONFIG_FILE),
+        "exists": CONFIG_FILE.exists(),
+        "loaded_from_file": False,
+        "used_fallback": True,
+        "error": None,
+    }
+
 
 def load_runtime_config() -> dict[str, Any]:
     cfg: dict[str, Any] = {
@@ -83,22 +100,33 @@ def load_runtime_config() -> dict[str, Any]:
         "user_template": DEFAULT_USER_TEMPLATE,
         "few_shot": [],
         "options": dict(DEFAULT_OLLAMA_OPTIONS),
+        "pipeline": [dict(step) for step in DEFAULT_PIPELINE],
+        "config_status": _default_config_status(),
     }
 
     if not CONFIG_FILE.exists():
         logger.debug("File config YAML non trovato (%s), uso default.", CONFIG_FILE)
+        cfg["config_status"]["error"] = f"File non trovato: {CONFIG_FILE}"
         return cfg
 
     try:
         with CONFIG_FILE.open("r", encoding="utf-8") as f:
             raw = yaml.safe_load(f) or {}
     except Exception as exc:
-        logger.warning("Errore lettura %s (%s), mantengo i default.", CONFIG_FILE, exc)
+        err_detail = f"{type(exc).__name__}: {exc}"
+        logger.warning("Errore lettura %s (%s), mantengo i default.", CONFIG_FILE, err_detail)
+        cfg["config_status"]["error"] = err_detail
         return cfg
 
     if not isinstance(raw, dict):
-        logger.warning("Formato non valido in %s (atteso dict), mantengo i default.", CONFIG_FILE)
+        err_detail = f"Formato non valido in {CONFIG_FILE}: atteso dict, ricevuto {type(raw).__name__}"
+        logger.warning("%s, mantengo i default.", err_detail)
+        cfg["config_status"]["error"] = err_detail
         return cfg
+
+    cfg["config_status"]["loaded_from_file"] = True
+    cfg["config_status"]["used_fallback"] = False
+    cfg["config_status"]["error"] = None
 
     prompt_cfg = raw.get("prompt")
     if isinstance(prompt_cfg, dict):
@@ -161,5 +189,29 @@ def load_runtime_config() -> dict[str, Any]:
         for opt_key in ("temperature", "top_p", "num_predict"):
             if opt_key in anidb_cfg and anidb_cfg[opt_key] is not None:
                 cfg["anidb_step"]["options"][opt_key] = anidb_cfg[opt_key]
-                
+
+    raw_pipeline = raw.get("pipeline")
+    if isinstance(raw_pipeline, list):
+        steps: list[dict[str, Any]] = []
+        for item in raw_pipeline:
+            if isinstance(item, str) and item.strip():
+                steps.append({"name": item.strip(), "enabled": True})
+            elif isinstance(item, dict) and isinstance(item.get("name"), str) and item["name"].strip():
+                step_entry = {k: v for k, v in item.items() if k != "enabled"}
+                step_entry["name"] = item["name"].strip()
+                step_entry["enabled"] = True if item.get("enabled") is None else bool(item["enabled"])
+                steps.append(step_entry)
+        if steps:
+            cfg["pipeline"] = steps
+
+    if isinstance(anidb_cfg, dict) and "enabled" in anidb_cfg and anidb_cfg["enabled"] is not None:
+        has_explicit_pipeline_anidb = any(
+            isinstance(x, dict) and x.get("name") == "anidb_refine" and "enabled" in x and x["enabled"] is not None
+            for x in (raw_pipeline or [])
+        )
+        if not has_explicit_pipeline_anidb:
+            for step in cfg["pipeline"]:
+                if step.get("name") == "anidb_refine":
+                    step["enabled"] = bool(anidb_cfg["enabled"])
+
     return cfg

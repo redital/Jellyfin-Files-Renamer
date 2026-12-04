@@ -47,19 +47,25 @@ async def ask_ollama(
     category_hint: Literal["serie", "film"],
     src: Path,
     runtime_cfg: dict[str, Any] | None = None,
+    file_name_override: str | None = None,
+    apply_clean: bool = True,
 ) -> ParsedMedia:
     cfg = runtime_cfg or load_runtime_config()
     system_prompt: str = cfg["system_prompt"]
     few_shot: list[Any] = cfg.get("few_shot") or []
     options: dict[str, Any] = cfg.get("options") or DEFAULT_OLLAMA_OPTIONS
 
-    clean_file = clean_text_for_llm(src.name) or src.name
+    effective_file_name = (
+        file_name_override
+        if file_name_override is not None
+        else (clean_text_for_llm(src.name) or src.name)
+    )
 
     user_template: str = cfg.get("user_template") or DEFAULT_USER_TEMPLATE
     template_vars = {
         "category_hint": category_hint,
         "parent_folder": src.parent.name,
-        "file_name": clean_file,
+        "file_name": effective_file_name,
         "full_path": str(src),
     }
     try:
@@ -118,7 +124,8 @@ async def ask_ollama(
     json_str = extract_json_block(content)
     parsed_dict = json.loads(json_str)
     parsed = ParsedMedia.model_validate(parsed_dict)
-    parsed = clean_parsed_media(parsed, src=src, category_hint=category_hint)
+    if apply_clean:
+        parsed = clean_parsed_media(parsed, src=src, category_hint=category_hint)
 
     if LOG_OLLAMA_RESPONSES:
         logger.info("Ollama parsed per '%s': %s", src.name, parsed.model_dump())
@@ -132,16 +139,17 @@ async def refine_for_anidb(
     parsed: ParsedMedia,
     runtime_cfg: dict[str, Any] | None = None,
     category_hint: Literal["serie", "film"] | None = None,
+    apply_clean: bool = True,
 ) -> ParsedMedia:
     cfg = runtime_cfg or load_runtime_config()
     step_cfg: dict[str, Any] = cfg.get("anidb_step") or {}
     if not step_cfg.get("enabled", ANIDB_STEP_ENABLED):
         return parsed
 
-    model: str = step_cfg.get("model",ANIDB_STEP_MODEL) or OLLAMA_MODEL
-    system_prompt: str = step_cfg.get("system_prompt",DEFAULT_ANIDB_SYSTEM_PROMPT) 
+    model: str = step_cfg.get("model", ANIDB_STEP_MODEL) or OLLAMA_MODEL
+    system_prompt: str = step_cfg.get("system_prompt", DEFAULT_ANIDB_SYSTEM_PROMPT)
     user_template: str = (
-        step_cfg.get("user_template",DEFAULT_ANIDB_USER_TEMPLATE)
+        step_cfg.get("user_template", DEFAULT_ANIDB_USER_TEMPLATE)
         or "Cartella padre: {parent_folder}\nNome file: {file_name}\n"
         "Attuali: categoria={categoria}, titolo={titolo}, stagione={stagione}, episodio={episodio}"
     )
@@ -211,7 +219,8 @@ async def refine_for_anidb(
             "episodio": anidb_data.episodio,
         }
     )
-    merged = clean_parsed_media(merged, src=src, category_hint=category_hint)
+    if apply_clean:
+        merged = clean_parsed_media(merged, src=src, category_hint=category_hint)
 
     if LOG_OLLAMA_RESPONSES:
         logger.info("AniDB step merged per '%s': %s", src.name, merged.model_dump())
