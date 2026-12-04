@@ -3,8 +3,10 @@ from __future__ import annotations
 import asyncio
 import json
 import shutil
-from pydantic import ValidationError
+from pathlib import Path
+
 import httpx
+from pydantic import ValidationError
 
 from .config import (
     DRY_RUN,
@@ -33,9 +35,27 @@ stop_event = asyncio.Event()
 scan_state = ScanStatus()
 
 
+def _deduplicate_target(target: Path, planned_targets: set[Path], src: Path) -> Path:
+    if target == src:
+        return target
+    if target not in planned_targets and not target.exists():
+        planned_targets.add(target)
+        return target
+
+    stem = target.stem
+    suffix = target.suffix
+    parent = target.parent
+    counter = 2
+    while True:
+        candidate = parent / f"{stem} ({counter}){suffix}"
+        if candidate not in planned_targets and not candidate.exists():
+            planned_targets.add(candidate)
+            return candidate
+        counter += 1
+
+
 async def run_scan(trigger: str = "manual") -> None:
     async with scan_lock:
-        # Ricarica config.yaml ad ogni inizio scansione
         stop_event.clear()
         runtime_cfg = load_runtime_config()
 
@@ -49,6 +69,8 @@ async def run_scan(trigger: str = "manual") -> None:
         )
 
         files = discover_media_files()
+        planned_targets: set[Path] = set()
+
         scan_state.running = True
         scan_state.started_at = utc_now_iso()
         scan_state.finished_at = None
@@ -82,7 +104,8 @@ async def run_scan(trigger: str = "manual") -> None:
 
                     try:
                         parsed = await ask_ollama(client, category_hint, src, runtime_cfg)
-                        target = build_target_path(category_hint, src, parsed)
+                        raw_target = build_target_path(category_hint, src, parsed)
+                        target = _deduplicate_target(raw_target, planned_targets, src)
 
                         if target != src:
                             action_record = {
@@ -150,4 +173,3 @@ async def run_scan(trigger: str = "manual") -> None:
                 scan_state.applied_count,
                 scan_state.errors_count,
             )
-

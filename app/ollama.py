@@ -26,7 +26,7 @@ from .config import (
     load_runtime_config,
     logger,
 )
-from .media import clean_parsed_media
+from .media import clean_parsed_media, clean_text_for_llm
 from .models import AniDBParsed, ParsedMedia
 
 
@@ -53,11 +53,13 @@ async def ask_ollama(
     few_shot: list[Any] = cfg.get("few_shot") or []
     options: dict[str, Any] = cfg.get("options") or DEFAULT_OLLAMA_OPTIONS
 
+    clean_file = clean_text_for_llm(src.name) or src.name
+
     user_template: str = cfg.get("user_template") or DEFAULT_USER_TEMPLATE
     template_vars = {
         "category_hint": category_hint,
         "parent_folder": src.parent.name,
-        "file_name": src.name,
+        "file_name": clean_file,
         "full_path": str(src),
     }
     try:
@@ -116,7 +118,7 @@ async def ask_ollama(
     json_str = extract_json_block(content)
     parsed_dict = json.loads(json_str)
     parsed = ParsedMedia.model_validate(parsed_dict)
-    parsed = clean_parsed_media(parsed, src=src)
+    parsed = clean_parsed_media(parsed, src=src, category_hint=category_hint)
 
     if LOG_OLLAMA_RESPONSES:
         logger.info("Ollama parsed per '%s': %s", src.name, parsed.model_dump())
