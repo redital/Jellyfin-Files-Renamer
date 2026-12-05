@@ -20,6 +20,7 @@ OLLAMA_RETRY_DELAY = max(0.0, float(os.getenv("OLLAMA_RETRY_DELAY", "2.0")))
 
 SERIE_DIR = Path(os.getenv("SERIE_DIR", "/media/Archivio/ANIME/Serie"))
 FILM_DIR = Path(os.getenv("FILM_DIR", "/media/Archivio/ANIME/Film"))
+QUARANTINE_DIR = Path(os.getenv("QUARANTINE_DIR", "/media/Archivio/ANIME/Quarantena"))
 DATA_DIR = Path(os.getenv("DATA_DIR", "/app/data"))
 CONFIG_FILE = Path(os.getenv("CONFIG_FILE", str(DATA_DIR / "config.yaml")))
 

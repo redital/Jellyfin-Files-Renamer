@@ -15,6 +15,7 @@ from .config import (
     OLLAMA_MODEL,
     OLLAMA_TIMEOUT,
     OLLAMA_URL,
+    QUARANTINE_DIR,
     SAVE_EVERY,
     load_runtime_config,
     logger,
@@ -30,6 +31,9 @@ from .storage import (
     persist_state,
     processed_map,
     proposed_items,
+    prune_missing_records,
+    remove_source_records,
+    upsert_proposed_item,
     utc_now_iso,
 )
 
@@ -57,19 +61,149 @@ def _deduplicate_target(target: Path, planned_targets: set[Path], src: Path) -> 
         counter += 1
 
 
+def _find_staged_proposal(src: Path, sig: dict[str, Any]) -> dict[str, Any] | None:
+    src_str = str(src)
+    for item in proposed_items:
+        if item.get("from") == src_str and not item.get("applied"):
+            staged_sig = item.get("signature")
+            if staged_sig is None or (
+                staged_sig.get("size") == sig["size"] and staged_sig.get("mtime") == sig["mtime"]
+            ):
+                return item
+    return None
+
+
+async def apply_staged_pending(trigger: str = "apply_pending") -> dict[str, int]:
+    """Applica direttamente le proposte calcolate in dry-run (solo se DRY_RUN=False), ripulendo quelle finite in quarantena."""
+    async with scan_lock:
+        stop_event.clear()
+
+        if DRY_RUN:
+            raise RuntimeError("Impossibile applicare le proposte mentre DRY_RUN=true.")
+
+        pruned = prune_missing_records()
+        pending_to_apply = [item for item in list(proposed_items) if not item.get("applied")]
+
+        scan_state.running = True
+        scan_state.started_at = utc_now_iso()
+        scan_state.finished_at = None
+        scan_state.total_files = len(pending_to_apply)
+        scan_state.processed_in_run = 0
+        scan_state.skipped_already_processed = 0
+        scan_state.proposed_count = 0
+        scan_state.applied_count = 0
+        scan_state.errors_count = 0
+        scan_state.current_file = None
+        scan_state.last_error = None
+
+        planned_targets: set[Path] = set()
+        skipped_missing = pruned["removed_proposed"]
+
+        persist_state("apply_start")
+
+        try:
+            for idx, item in enumerate(pending_to_apply, start=1):
+                if stop_event.is_set():
+                    logger.warning("Interruzione richiesta durante l'applicazione delle proposte.")
+                    break
+
+                src = Path(item["from"])
+                scan_state.current_file = str(src)
+
+                if not src.exists():
+                    remove_source_records(src, reason="file non trovato / spostato in quarantena")
+                    skipped_missing += 1
+                    continue
+
+                try:
+                    raw_target = Path(item["to"])
+                    target = _deduplicate_target(raw_target, planned_targets, src)
+
+                    if target != src:
+                        target.parent.mkdir(parents=True, exist_ok=True)
+                        shutil.move(str(src), str(target))
+                        item["to"] = str(target)
+                        item["dry_run"] = False
+                        item["applied"] = True
+                        item["applied_at"] = utc_now_iso()
+                        upsert_proposed_item(item)
+
+                        sig = file_signature(target)
+                        processed_map.pop(str(src), None)
+                        processed_map[str(target)] = {
+                            **sig,
+                            "status": "applied",
+                            "moved_from": str(src),
+                            "processed_at": utc_now_iso(),
+                        }
+                        scan_state.applied_count += 1
+                        logger.info("[APPLIED] Spostato da proposta: '%s' -> '%s'", src, target)
+                    else:
+                        sig = file_signature(src)
+                        processed_map[str(src)] = {
+                            **sig,
+                            "status": "applied",
+                            "target": str(target),
+                            "processed_at": utc_now_iso(),
+                        }
+                        remove_source_records(src, reason="già conforme")
+
+                    scan_state.processed_in_run += 1
+
+                except OSError as exc:
+                    err_msg = f"{type(exc).__name__}: {exc}"
+                    logger.error("Errore applicazione proposta su '%s': %s", src, err_msg)
+                    scan_state.errors_count += 1
+                    scan_state.last_error = err_msg
+                    errors_items.append(
+                        {
+                            "file": str(src),
+                            "error": err_msg,
+                            "timestamp": utc_now_iso(),
+                        }
+                    )
+
+                if idx % SAVE_EVERY == 0:
+                    persist_state(f"apply_batch_{idx}")
+
+        finally:
+            scan_state.current_file = None
+            scan_state.running = False
+            scan_state.finished_at = utc_now_iso()
+            persist_state("apply_finished")
+            logger.info(
+                "Applicazione proposte terminata: total=%d, applied=%d, skipped_missing=%d, errors=%d",
+                scan_state.total_files,
+                scan_state.applied_count,
+                skipped_missing,
+                scan_state.errors_count,
+            )
+
+        return {
+            "total": scan_state.total_files,
+            "applied": scan_state.applied_count,
+            "skipped_missing": skipped_missing,
+            "errors": scan_state.errors_count,
+        }
+
+
 async def run_scan(trigger: str = "manual") -> None:
     async with scan_lock:
         stop_event.clear()
         runtime_cfg = load_runtime_config()
 
         logger.info(
-            "Avvio scansione (trigger=%s, DRY_RUN=%s, OLLAMA_URL=%s, MODEL=%s, SAVE_EVERY=%d)",
+            "Avvio scansione (trigger=%s, DRY_RUN=%s, QUARANTINE_DIR=%s, OLLAMA_URL=%s, MODEL=%s, SAVE_EVERY=%d)",
             trigger,
             DRY_RUN,
+            QUARANTINE_DIR,
             OLLAMA_URL,
             OLLAMA_MODEL,
             SAVE_EVERY,
         )
+
+        # Ripulisce subito eventuali proposte/errori di file spostati in quarantena o rimossi
+        prune_missing_records()
 
         files = discover_media_files()
         planned_targets: set[Path] = set()
@@ -98,16 +232,24 @@ async def run_scan(trigger: str = "manual") -> None:
                     scan_state.current_file = str(src)
 
                     if not src.exists():
+                        remove_source_records(src, reason="file non trovato / spostato in quarantena")
                         continue
 
                     sig = file_signature(src)
-                    if is_already_processed(src, sig):
+                    if is_already_processed(src, sig, dry_run=DRY_RUN):
                         scan_state.skipped_already_processed += 1
                         continue
 
                     try:
-                        parsed = await execute_pipeline(client, category_hint, src, runtime_cfg)
-                        raw_target = build_target_path(category_hint, src, parsed)
+                        staged = None if DRY_RUN else _find_staged_proposal(src, sig)
+
+                        if staged is not None:
+                            parsed = ParsedMedia.model_validate(staged["parsed"])
+                            raw_target = Path(staged["to"])
+                        else:
+                            parsed = await execute_pipeline(client, category_hint, src, runtime_cfg)
+                            raw_target = build_target_path(category_hint, src, parsed)
+
                         target = _deduplicate_target(raw_target, planned_targets, src)
 
                         if target != src:
@@ -115,35 +257,48 @@ async def run_scan(trigger: str = "manual") -> None:
                                 "from": str(src),
                                 "to": str(target),
                                 "dry_run": DRY_RUN,
+                                "signature": sig,
                                 "parsed": parsed.model_dump(),
                                 "timestamp": utc_now_iso(),
                             }
 
                             if DRY_RUN:
-                                proposed_items.append(action_record)
+                                upsert_proposed_item(action_record)
                                 scan_state.proposed_count += 1
                                 logger.info("[DRY_RUN] Proposta: '%s' -> '%s'", src, target)
+                                processed_map[str(src)] = {
+                                    **sig,
+                                    "status": "dry_run",
+                                    "target": str(target),
+                                    "processed_at": utc_now_iso(),
+                                }
                             else:
                                 target.parent.mkdir(parents=True, exist_ok=True)
                                 shutil.move(str(src), str(target))
                                 action_record["applied"] = True
-                                proposed_items.append(action_record)
+                                action_record["applied_at"] = utc_now_iso()
+                                upsert_proposed_item(action_record)
                                 scan_state.applied_count += 1
                                 logger.info("[APPLIED] Spostato: '%s' -> '%s'", src, target)
-                                sig = file_signature(target)
+
+                                new_sig = file_signature(target)
+                                processed_map.pop(str(src), None)
                                 processed_map[str(target)] = {
-                                    **sig,
+                                    **new_sig,
+                                    "status": "applied",
                                     "moved_from": str(src),
                                     "processed_at": utc_now_iso(),
                                 }
                         else:
                             logger.debug("File già conforme al percorso target: %s", src)
+                            remove_source_records(src, reason="già conforme")
+                            processed_map[str(src)] = {
+                                **sig,
+                                "status": "dry_run" if DRY_RUN else "applied",
+                                "target": str(target),
+                                "processed_at": utc_now_iso(),
+                            }
 
-                        processed_map[str(src)] = {
-                            **sig,
-                            "target": str(target),
-                            "processed_at": utc_now_iso(),
-                        }
                         scan_state.processed_in_run += 1
 
                     except (httpx.HTTPError, json.JSONDecodeError, ValidationError, ValueError, OSError) as exc:

@@ -6,7 +6,7 @@ import unicodedata
 from pathlib import Path
 from typing import Literal
 
-from .config import FILM_DIR, SERIE_DIR, VIDEO_EXTENSIONS, logger
+from .config import FILM_DIR, QUARANTINE_DIR, SERIE_DIR, VIDEO_EXTENSIONS, logger
 from .models import ParsedMedia
 
 _NOISE_VERSION_VALUES = {
@@ -48,6 +48,14 @@ _SPECIAL_MARKER_RE = re.compile(
     flags=re.IGNORECASE,
 )
 _DECIMAL_EP_RE = re.compile(r"(?<!\d)\d+\.\d+(?!\d)")
+_EXPLICIT_EP_RE = re.compile(
+    r"(?:\bs\d{1,2}e|\b\d{1,2}x|(?:\b|_)ep[_\s.-]*|\bepisodio[_\s.-]*)0*(\d{1,3})\b",
+    flags=re.IGNORECASE,
+)
+_TRAILING_ATTACHED_NUM_RE = re.compile(
+    r"(?:^|[\s._-])([A-Za-z][A-Za-z0-9'\-]*?)0*(\d{1,3})$"
+)
+_QUARANTINE_FOLDER_NAMES = {"quarantena", "quarantine"}
 
 
 def strip_control_chars(text: str) -> str:
@@ -73,6 +81,17 @@ def sanitize_name(name: str) -> str:
     return cleaned or "Unknown"
 
 
+def is_in_quarantine(path: Path) -> bool:
+    try:
+        resolved = path.resolve()
+        q_resolved = QUARANTINE_DIR.resolve()
+        if resolved == q_resolved or q_resolved in resolved.parents:
+            return True
+    except OSError:
+        pass
+    return any(part.lower() in _QUARANTINE_FOLDER_NAMES for part in path.parts)
+
+
 def discover_media_files() -> list[tuple[Literal["serie", "film"], Path]]:
     discovered: list[tuple[Literal["serie", "film"], Path]] = []
     sources: list[tuple[Literal["serie", "film"], Path]] = [
@@ -83,54 +102,67 @@ def discover_media_files() -> list[tuple[Literal["serie", "film"], Path]]:
         if not base_dir.exists():
             logger.warning("Directory non trovata (%s): %s", category, base_dir)
             continue
-        for root, _, files in os.walk(base_dir):
+        for root, dirs, files in os.walk(base_dir):
             root_path = Path(root)
+            # Esclude la cartella quarantena dalla discesa ricorsiva
+            dirs[:] = [
+                d for d in sorted(dirs)
+                if not is_in_quarantine(root_path / d)
+            ]
+            if is_in_quarantine(root_path):
+                continue
             for fname in sorted(files):
                 fpath = root_path / fname
+                if is_in_quarantine(fpath):
+                    continue
                 if fpath.suffix.lower() in VIDEO_EXTENSIONS:
                     discovered.append((category, fpath))
     return discovered
 
 
-def _infer_episode_from_stem(stem: str) -> int | None:
+def _infer_episode_from_stem(stem: str, allow_zero: bool = False) -> int | None:
     cleaned_stem = clean_text_for_llm(stem)
+    min_ep = 0 if allow_zero else 1
 
-    for pat in (
-        r"\bs\d{1,2}e0*(\d{1,3})\b",
-        r"\b\d{1,2}x0*(\d{1,3})\b",
-        r"(?:\b|_)ep[_\s.-]*0*(\d{1,3})\b",
-        r"\bepisodio[_\s.-]*0*(\d{1,3})\b",
-    ):
-        m = re.search(pat, cleaned_stem, flags=re.IGNORECASE)
-        if m:
-            val = int(m.group(1))
-            if val > 0:
-                return val
+    m_exp = _EXPLICIT_EP_RE.search(cleaned_stem)
+    if m_exp:
+        val = int(m_exp.group(1))
+        if val >= min_ep:
+            return val
 
     dec = _DECIMAL_EP_RE.search(cleaned_stem)
     if dec:
         val = int(float(dec.group(0)))
-        if val > 0:
+        if val >= min_ep:
             return val
 
     no_parens = re.sub(r"\([^)]*\)", " ", cleaned_stem)
     no_lang = re.sub(
-        r"\b(sub|dub|ita|eng|jap)\b",
+        r"\b(?:sub|dub|ita|eng|jap)\b",
         " ",
         no_parens,
         flags=re.IGNORECASE,
-    )
+    ).strip(" -_")
 
     candidates: list[int] = []
     for m in re.finditer(r"(?<![A-Za-z0-9])0*(\d{1,3})(?![A-Za-z0-9])", no_lang):
         num = int(m.group(1))
         around = no_lang[max(0, m.start() - 4) : min(len(no_lang), m.end() + 4)]
-        if re.search(r"\b(19\d\d|20\d\d)\b", around):
+        if re.search(r"\b(?:19\d\d|20\d\d)\b", around):
             continue
-        if num > 0:
+        if num >= min_ep:
             candidates.append(num)
 
-    return candidates[-1] if candidates else None
+    if candidates:
+        return candidates[-1]
+
+    m_att = _TRAILING_ATTACHED_NUM_RE.search(no_lang)
+    if m_att:
+        num = int(m_att.group(2))
+        if num >= min_ep:
+            return num
+
+    return None
 
 
 def clean_parsed_media(
@@ -179,16 +211,20 @@ def clean_parsed_media(
         elif v in {"ITA", "ENG", "JAP"}:
             parsed.versione = v
 
-    if parsed.categoria == "serie" and parsed.episodio is None and src is not None:
-        inferred = _infer_episode_from_stem(src.stem)
-        if inferred is not None:
-            parsed.episodio = inferred
-
     if parsed.categoria == "serie" and src is not None:
         combined_raw = f"{src.parent.name} {src.stem}"
-        has_special = bool(_SPECIAL_MARKER_RE.search(combined_raw) or _DECIMAL_EP_RE.search(src.stem))
+        has_special = bool(
+            _SPECIAL_MARKER_RE.search(combined_raw)
+            or _DECIMAL_EP_RE.search(src.stem)
+            or re.search(r"\bs\d{1,2}e0{1,2}\b", src.stem, flags=re.IGNORECASE)
+        )
         if has_special:
             parsed.stagione = 0
+
+        if parsed.episodio is None:
+            inferred = _infer_episode_from_stem(src.stem, allow_zero=has_special)
+            if inferred is not None:
+                parsed.episodio = inferred
 
     return parsed
 

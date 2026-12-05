@@ -14,17 +14,19 @@ from .config import (
     LOG_OLLAMA_RESPONSES,
     OLLAMA_MODEL,
     OLLAMA_URL,
+    QUARANTINE_DIR,
     SAVE_EVERY,
     load_runtime_config,
     logger,
 )
-from .scanner import run_scan, scan_state, stop_event
+from .scanner import apply_staged_pending, run_scan, scan_state, stop_event
 from .storage import (
     errors_items,
     init_storage,
     persist_state,
     processed_map,
     proposed_items,
+    prune_missing_records,
 )
 
 
@@ -56,7 +58,7 @@ async def lifespan(app: FastAPI):
     persist_state("shutdown")
 
 
-app = FastAPI(title="Jellyfin Anime Files Renamer", version="0.3.0", lifespan=lifespan)
+app = FastAPI(title="Jellyfin Anime Files Renamer", version="0.4.0", lifespan=lifespan)
 
 
 @app.get("/health")
@@ -64,6 +66,7 @@ async def health() -> dict[str, Any]:
     return {
         "status": "ok",
         "dry_run": DRY_RUN,
+        "quarantine_dir": str(QUARANTINE_DIR),
         "ollama_url": OLLAMA_URL,
         "model": OLLAMA_MODEL,
         "log_level": LOG_LEVEL,
@@ -89,7 +92,47 @@ async def trigger_scan() -> dict[str, Any]:
         "status": "started",
         "message": "Scansione avviata in background.",
         "dry_run": DRY_RUN,
+        "quarantine_dir": str(QUARANTINE_DIR),
         "save_every": SAVE_EVERY,
+    }
+
+
+@app.post("/apply-pending", status_code=status.HTTP_202_ACCEPTED)
+async def trigger_apply_pending() -> dict[str, Any]:
+    if DRY_RUN:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="DRY_RUN è attivo: imposta DRY_RUN=false prima di applicare le proposte.",
+        )
+    if scan_state.running:
+        return {
+            "status": "already_running",
+            "message": "Un'operazione è già in corso in background.",
+            "scan": scan_state.model_dump(),
+        }
+
+    asyncio.create_task(apply_staged_pending(trigger="api"))
+    return {
+        "status": "started",
+        "message": "Applicazione delle proposte approvate avviata in background.",
+        "pending_count": len([i for i in proposed_items if not i.get("applied")]),
+    }
+
+
+@app.post("/prune-missing")
+async def trigger_prune_missing() -> dict[str, Any]:
+    if scan_state.running:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Impossibile ripulire mentre una scansione è in corso.",
+        )
+    stats = prune_missing_records()
+    persist_state("prune_missing")
+    return {
+        "status": "ok",
+        **stats,
+        "remaining_pending": len(proposed_items),
+        "remaining_errors": len(errors_items),
     }
 
 
@@ -111,6 +154,7 @@ async def stop_scan() -> dict[str, Any]:
 async def get_pending() -> dict[str, Any]:
     return {
         "dry_run": DRY_RUN,
+        "quarantine_dir": str(QUARANTINE_DIR),
         "scan": scan_state.model_dump(),
         "items": proposed_items,
         "errors": errors_items,
