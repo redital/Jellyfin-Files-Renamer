@@ -19,7 +19,7 @@ from .config import (
     load_runtime_config,
     logger,
 )
-from .scanner import apply_staged_pending, run_scan, scan_state, stop_event
+from .scanner import apply_staged_pending, run_scan, run_verify, scan_state, stop_event
 from .storage import (
     errors_items,
     init_storage,
@@ -27,6 +27,7 @@ from .storage import (
     processed_map,
     proposed_items,
     prune_missing_records,
+    verified_map,
 )
 
 
@@ -40,8 +41,9 @@ async def handle_shutdown() -> None:
 async def lifespan(app: FastAPI):
     init_storage()
     logger.info(
-        "Avvio servizio completato. Caricati processed=%d, pending=%d",
+        "Avvio servizio completato. Caricati processed=%d, verified=%d, pending=%d",
         len(processed_map),
+        len(verified_map),
         len(proposed_items),
     )
 
@@ -74,6 +76,7 @@ async def health() -> dict[str, Any]:
         "save_every": SAVE_EVERY,
         "scan": scan_state.model_dump(),
         "processed_count": len(processed_map),
+        "verified_count": len(verified_map),
         "pending_count": len(proposed_items),
     }
 
@@ -94,6 +97,31 @@ async def trigger_scan() -> dict[str, Any]:
         "dry_run": DRY_RUN,
         "quarantine_dir": str(QUARANTINE_DIR),
         "save_every": SAVE_EVERY,
+    }
+
+
+@app.post("/verify", status_code=status.HTTP_202_ACCEPTED)
+async def trigger_verify() -> dict[str, Any]:
+    if scan_state.running:
+        return {
+            "status": "already_running",
+            "message": "Un'operazione è già in corso in background.",
+            "scan": scan_state.model_dump(),
+        }
+
+    asyncio.create_task(run_verify(trigger="api"))
+    return {
+        "status": "started",
+        "message": "Verifica avviata in background (TODO: logica verifica da completare).",
+        "verified_count": len(verified_map),
+    }
+
+
+@app.get("/verified")
+async def get_verified() -> dict[str, Any]:
+    return {
+        "verified_count": len(verified_map),
+        "items": verified_map,
     }
 
 
@@ -131,6 +159,7 @@ async def trigger_prune_missing() -> dict[str, Any]:
     return {
         "status": "ok",
         **stats,
+        "remaining_verified": len(verified_map),
         "remaining_pending": len(proposed_items),
         "remaining_errors": len(errors_items),
     }
@@ -173,6 +202,18 @@ async def reset_processed() -> dict[str, Any]:
     return {"status": "ok", "processed_count": 0}
 
 
+@app.post("/reset-verified")
+async def reset_verified() -> dict[str, Any]:
+    if scan_state.running:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Impossibile resettare mentre una scansione è in corso.",
+        )
+    verified_map.clear()
+    persist_state("reset_verified")
+    return {"status": "ok", "verified_count": 0}
+
+
 @app.post("/reset-pending")
 async def reset_pending() -> dict[str, Any]:
     if scan_state.running:
@@ -198,15 +239,18 @@ async def reset_all() -> dict[str, Any]:
             detail="Impossibile resettare mentre una scansione è in corso.",
         )
     processed_map.clear()
+    verified_map.clear()
     proposed_items.clear()
     errors_items.clear()
     persist_state("reset_all")
     return {
         "status": "ok",
         "processed_count": 0,
+        "verified_count": 0,
         "pending_count": 0,
         "errors_count": 0,
     }
+
 
 @app.post("/reload-config")
 async def reload_config() -> dict[str, Any]:

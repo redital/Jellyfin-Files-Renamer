@@ -28,6 +28,7 @@ DRY_RUN = os.getenv("DRY_RUN", "true").lower() in ("1", "true", "yes", "on")
 
 VIDEO_EXTENSIONS = {".mkv", ".mp4", ".avi", ".m4v", ".webm"}
 PROCESSED_FILE = DATA_DIR / "processed.json"
+VERIFIED_FILE = DATA_DIR / "verified.json"
 PENDING_FILE = DATA_DIR / "pending_actions.json"
 
 ANIDB_STEP_ENABLED = os.getenv("ANIDB_STEP_ENABLED", "true").lower() in ("1", "true", "yes", "on")

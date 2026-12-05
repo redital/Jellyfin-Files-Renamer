@@ -28,6 +28,7 @@ from .storage import (
     errors_items,
     file_signature,
     is_already_processed,
+    is_verified,
     persist_state,
     processed_map,
     proposed_items,
@@ -35,6 +36,7 @@ from .storage import (
     remove_source_records,
     upsert_proposed_item,
     utc_now_iso,
+    verified_map,
 )
 
 scan_lock = asyncio.Lock()
@@ -73,8 +75,61 @@ def _find_staged_proposal(src: Path, sig: dict[str, Any]) -> dict[str, Any] | No
     return None
 
 
+async def run_verify(trigger: str = "manual") -> None:
+    """Scheletro per la verifica dei file (inclusi .nfo) e popolamento di verified_map."""
+    async with scan_lock:
+        stop_event.clear()
+        logger.warning("TODO: implementare logica di verifica file e controllo .nfo (trigger=%s)", trigger)
+
+        prune_missing_records()
+        files = discover_media_files()
+
+        scan_state.running = True
+        scan_state.started_at = utc_now_iso()
+        scan_state.finished_at = None
+        scan_state.total_files = len(files)
+        scan_state.processed_in_run = 0
+        scan_state.skipped_already_processed = 0
+        scan_state.proposed_count = 0
+        scan_state.applied_count = 0
+        scan_state.errors_count = 0
+        scan_state.current_file = None
+        scan_state.last_error = None
+
+        persist_state("verify_start")
+
+        try:
+            for idx, (_, src) in enumerate(files, start=1):
+                if stop_event.is_set():
+                    logger.warning("Interruzione richiesta durante la verifica.")
+                    break
+
+                scan_state.current_file = str(src)
+                if not src.exists():
+                    remove_source_records(src, reason="file non trovato durante verifica")
+                    continue
+
+                # TODO: valutare file e relativi .nfo; se ok, registrare in verified_map[str(src)]
+                # con stessa struttura di processed_map ({**file_signature(src), "verified_at": utc_now_iso()})
+                scan_state.processed_in_run += 1
+
+                if idx % SAVE_EVERY == 0:
+                    persist_state(f"verify_batch_{idx}")
+        finally:
+            scan_state.current_file = None
+            scan_state.running = False
+            scan_state.finished_at = utc_now_iso()
+            persist_state("verify_finished")
+            logger.info(
+                "Verifica terminata (TODO): total=%d, processed=%d, verified_count=%d",
+                scan_state.total_files,
+                scan_state.processed_in_run,
+                len(verified_map),
+            )
+
+
 async def apply_staged_pending(trigger: str = "apply_pending") -> dict[str, int]:
-    """Applica direttamente le proposte calcolate in dry-run (solo se DRY_RUN=False), ripulendo quelle finite in quarantena."""
+    """Applica direttamente le proposte calcolate in dry-run (solo se DRY_RUN=False), rispettando verified_map."""
     async with scan_lock:
         stop_event.clear()
 
@@ -115,6 +170,13 @@ async def apply_staged_pending(trigger: str = "apply_pending") -> dict[str, int]
                     skipped_missing += 1
                     continue
 
+                sig = file_signature(src)
+                if is_verified(src, sig):
+                    logger.info("[VERIFIED/SKIP] File marcato in verified_map (da non toccare): '%s'", src)
+                    remove_source_records(src, reason="presente in verified_map")
+                    scan_state.skipped_already_processed += 1
+                    continue
+
                 try:
                     raw_target = Path(item["to"])
                     target = _deduplicate_target(raw_target, planned_targets, src)
@@ -128,10 +190,10 @@ async def apply_staged_pending(trigger: str = "apply_pending") -> dict[str, int]
                         item["applied_at"] = utc_now_iso()
                         upsert_proposed_item(item)
 
-                        sig = file_signature(target)
+                        new_sig = file_signature(target)
                         processed_map.pop(str(src), None)
                         processed_map[str(target)] = {
-                            **sig,
+                            **new_sig,
                             "status": "applied",
                             "moved_from": str(src),
                             "processed_at": utc_now_iso(),
@@ -139,7 +201,6 @@ async def apply_staged_pending(trigger: str = "apply_pending") -> dict[str, int]
                         scan_state.applied_count += 1
                         logger.info("[APPLIED] Spostato da proposta: '%s' -> '%s'", src, target)
                     else:
-                        sig = file_signature(src)
                         processed_map[str(src)] = {
                             **sig,
                             "status": "applied",
@@ -202,7 +263,7 @@ async def run_scan(trigger: str = "manual") -> None:
             SAVE_EVERY,
         )
 
-        # Ripulisce subito eventuali proposte/errori di file spostati in quarantena o rimossi
+        # Ripulisce ad ogni scan i file che non esistono più da processed_map / verified_map / pending
         prune_missing_records()
 
         files = discover_media_files()
@@ -253,6 +314,12 @@ async def run_scan(trigger: str = "manual") -> None:
                         target = _deduplicate_target(raw_target, planned_targets, src)
 
                         if target != src:
+                            if not DRY_RUN and is_verified(src, sig):
+                                logger.info("[VERIFIED/SKIP] File in verified_map, non applico modifica: '%s'", src)
+                                remove_source_records(src, reason="presente in verified_map")
+                                scan_state.skipped_already_processed += 1
+                                continue
+
                             action_record = {
                                 "from": str(src),
                                 "to": str(target),

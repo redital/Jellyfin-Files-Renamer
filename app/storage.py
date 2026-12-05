@@ -6,11 +6,12 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from .config import DATA_DIR, DRY_RUN, PENDING_FILE, PROCESSED_FILE, logger
+from .config import DATA_DIR, DRY_RUN, PENDING_FILE, PROCESSED_FILE, VERIFIED_FILE, logger
 
 proposed_items: list[dict[str, Any]] = []
 errors_items: list[dict[str, Any]] = []
 processed_map: dict[str, dict[str, Any]] = {}
+verified_map: dict[str, dict[str, Any]] = {}
 
 
 def utc_now_iso() -> str:
@@ -37,12 +38,15 @@ def save_json_atomic(path: Path, payload: Any) -> None:
 
 
 def init_storage() -> None:
-    global processed_map, proposed_items, errors_items
+    global processed_map, verified_map, proposed_items, errors_items
     DATA_DIR.mkdir(parents=True, exist_ok=True)
-    
+
     processed_map.clear()
     processed_map.update(load_json_safe(PROCESSED_FILE, {}))
-    
+
+    verified_map.clear()
+    verified_map.update(load_json_safe(VERIFIED_FILE, {}))
+
     pending_data = load_json_safe(PENDING_FILE, {})
     proposed_items.clear()
     errors_items.clear()
@@ -53,6 +57,7 @@ def init_storage() -> None:
 
 def persist_state(reason: str = "periodic") -> None:
     save_json_atomic(PROCESSED_FILE, processed_map)
+    save_json_atomic(VERIFIED_FILE, verified_map)
     save_json_atomic(
         PENDING_FILE,
         {
@@ -64,9 +69,10 @@ def persist_state(reason: str = "periodic") -> None:
         },
     )
     logger.debug(
-        "Stato salvato (%s): processed=%d, pending=%d, errors=%d",
+        "Stato salvato (%s): processed=%d, verified=%d, pending=%d, errors=%d",
         reason,
         len(processed_map),
+        len(verified_map),
         len(proposed_items),
         len(errors_items),
     )
@@ -77,13 +83,25 @@ def file_signature(path: Path) -> dict[str, Any]:
     return {"size": stat.st_size, "mtime": stat.st_mtime}
 
 
-def is_already_processed(path: Path, sig: dict[str, Any], dry_run: bool = DRY_RUN) -> bool:
-    entry = processed_map.get(str(path))
+def _signature_matches(entry: dict[str, Any] | None, sig: dict[str, Any]) -> bool:
     if not entry:
         return False
-    if entry.get("size") != sig["size"] or entry.get("mtime") != sig["mtime"]:
+    return entry.get("size") == sig["size"] and entry.get("mtime") == sig["mtime"]
+
+
+def is_verified(path: Path, sig: dict[str, Any]) -> bool:
+    """Controlla solo verified_map (file verificato / da non toccare)."""
+    return _signature_matches(verified_map.get(str(path)), sig)
+
+
+def is_already_processed(path: Path, sig: dict[str, Any], dry_run: bool = DRY_RUN) -> bool:
+    """Controlla l'unione di processed_map e verified_map per decidere cosa escludere."""
+    if is_verified(path, sig):
+        return True
+
+    entry = processed_map.get(str(path))
+    if not _signature_matches(entry, sig):
         return False
-    # Una voce calcolata solo in dry_run NON blocca l'applicazione reale quando DRY_RUN=false
     if not dry_run and entry.get("status") == "dry_run":
         return False
     return True
@@ -126,6 +144,7 @@ def prune_missing_records() -> dict[str, int]:
     removed_proposed = 0
     removed_errors = 0
     removed_processed = 0
+    removed_verified = 0
 
     kept_items: list[dict[str, Any]] = []
     for item in proposed_items:
@@ -155,8 +174,14 @@ def prune_missing_records() -> dict[str, int]:
             del processed_map[path_str]
             removed_processed += 1
 
+    for path_str in list(verified_map.keys()):
+        if not Path(path_str).exists():
+            del verified_map[path_str]
+            removed_verified += 1
+
     return {
         "removed_proposed": removed_proposed,
         "removed_errors": removed_errors,
         "removed_processed": removed_processed,
+        "removed_verified": removed_verified,
     }
