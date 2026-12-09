@@ -26,7 +26,7 @@ from .config import (
     load_runtime_config,
     logger,
 )
-from .media import clean_parsed_media, clean_text_for_llm
+from .media import clean_parsed_media, clean_text_for_llm, strip_control_chars
 from .models import AniDBParsed, ParsedMedia
 
 
@@ -64,9 +64,10 @@ async def ask_ollama(
     user_template: str = cfg.get("user_template") or DEFAULT_USER_TEMPLATE
     template_vars = {
         "category_hint": category_hint,
-        "parent_folder": src.parent.name,
+        "parent_folder": strip_control_chars(src.parent.name),
         "file_name": effective_file_name,
-        "full_path": str(src),
+        "full_path": strip_control_chars(str(src)),
+
     }
     try:
         user_prompt = user_template.format(**template_vars)
@@ -99,6 +100,8 @@ async def ask_ollama(
             resp.raise_for_status()
             break
         except httpx.TimeoutException as exc:
+            if isinstance(exc, httpx.HTTPStatusError) and exc.response.status_code < 500:
+                raise
             if attempt >= max_retries:
                 raise
             delay = base_delay * (attempt + 1)

@@ -225,6 +225,11 @@ def clean_parsed_media(
             inferred = _infer_episode_from_stem(src.stem, allow_zero=has_special)
             if inferred is not None:
                 parsed.episodio = inferred
+        if has_special:
+            parsed.stagione = 0
+        elif parsed.stagione is None or parsed.stagione < 1:
+            parsed.stagione = 1
+
 
     return parsed
 
