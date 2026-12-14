@@ -96,6 +96,8 @@ def load_runtime_config() -> dict[str, Any]:
         "few_shot": [],
         "options": dict(DEFAULT_OLLAMA_OPTIONS),
         "regex_parser": dict(DEFAULT_REGEX_PARSER_CONFIG),
+        "prefilter": {"enabled": True},
+        "anidb_search": {"enabled": True, "enable_suffix_variants": True, "min_score": 0.9, "min_gap": 0.05},
         "pipeline": [dict(step) for step in DEFAULT_PIPELINE],
         "config_status": _default_config_status(),
     }
@@ -123,6 +125,12 @@ def load_runtime_config() -> dict[str, Any]:
     cfg["config_status"]["loaded_from_file"] = True
     cfg["config_status"]["used_fallback"] = False
     cfg["config_status"]["error"] = None
+
+    if isinstance(raw.get("prefilter"), dict):
+        cfg["prefilter"].update({k: v for k, v in raw["prefilter"].items() if v is not None})
+
+    if isinstance(raw.get("anidb_search"), dict):
+        cfg["anidb_search"].update({k: v for k, v in raw["anidb_search"].items() if v is not None})
 
     regex_cfg = raw.get("regex_parser")
     if isinstance(regex_cfg, dict):

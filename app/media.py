@@ -19,6 +19,18 @@ def folder_query_title(src: Path) -> str:
     return _FOLDER_TAG_RE.sub("", strip_control_chars(src.parent.name)).rstrip(". ").strip()
 
 
+_AUDIO_TAG_RE = re.compile(r"\b(?:(?:aac|ddp?\+?|dts|ac3|opus)\s?)?[257]\.[01]\b|\b[hx][ .]?26[45]\b", re.IGNORECASE)
+
+
+def has_episode_hint(src: Path) -> bool:
+    """False se il nome non ha ne' cifre (tolti i tag tecnici) ne' un marcatore di special."""
+    stem = src.stem.replace("_", " ")
+    if _SPECIAL_MARKER_RE.search(stem) or re.search(r"\b(?:epilogue|prologue)\b", stem, re.IGNORECASE):
+        return True
+    cleaned = _TECH_TOKENS_RE.sub(" ", _AUDIO_TAG_RE.sub(" ", clean_text_for_llm(stem)))
+    return any(c.isdigit() for c in cleaned)
+
+
 def detect_version(src: Path) -> str:
     """ITA se indicato nel file o nella cartella, altrimenti SUB ITA."""
     name = re.sub(r"[_\-.]+", " ", src.stem).upper()

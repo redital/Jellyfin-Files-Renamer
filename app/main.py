@@ -7,6 +7,7 @@ from typing import Any
 
 from fastapi import FastAPI, HTTPException, status
 
+from .anidb import update_sources
 from .config import (
     CONFIG_FILE,
     DRY_RUN,
@@ -79,6 +80,11 @@ async def health() -> dict[str, Any]:
         "verified_count": len(verified_map),
         "pending_count": len(proposed_items),
     }
+
+
+@app.post("/update-db")
+async def update_db() -> dict[str, str]:
+    return await update_sources()
 
 
 @app.post("/scan", status_code=status.HTTP_202_ACCEPTED)

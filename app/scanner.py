@@ -21,8 +21,9 @@ from .config import (
     logger,
 )
 
-from .media import build_target_path, clean_parsed_media, clean_text_for_llm, discover_media_files
+from .media import has_episode_hint, build_target_path, clean_parsed_media, clean_text_for_llm, discover_media_files
 from .models import ParsedMedia, ScanStatus
+from .anidb import identify
 from .ollama import ask_ollama
 from .regex_parser import parse_with_regex
 from .storage import (
@@ -178,6 +179,8 @@ async def apply_staged_pending(trigger: str = "apply_pending") -> dict[str, int]
                     scan_state.skipped_already_processed += 1
                     continue
 
+                if (item.get("parsed") or {}).get("match_status") in ("da_confermare", "assente"):
+                    continue
                 try:
                     raw_target = Path(item["to"])
                     target = _deduplicate_target(raw_target, planned_targets, src)
@@ -423,6 +426,10 @@ async def execute_pipeline(
             if parsed is not None:
                 logger.info("Parsing con regex: '%s' -> %s", src.name, parsed.model_dump())
                 continue
+            # Senza cifre il modello inventerebbe l'episodio: in revisione senza chiamarlo
+            prefilter_on = (runtime_cfg.get("prefilter") or {}).get("enabled", True)
+            if prefilter_on and category_hint == "serie" and not has_episode_hint(src):
+                raise ValueError(f"DA_CONFERMARE: nessun numero di episodio in '{src.name}'")
             parsed = await ask_ollama(
                 client,
                 category_hint,
@@ -440,5 +447,19 @@ async def execute_pipeline(
 
     if parsed is None:
         raise ValueError("La pipeline non ha prodotto alcun risultato (step 'llm_parse' mancante o disabilitato)")
+
+    search_cfg = runtime_cfg.get("anidb_search") or {}
+    if search_cfg.get("enabled", True):
+        parsed = await asyncio.to_thread(identify, parsed, search_cfg)
+        logger.info(
+            "AniDB '%s' -> %s %s %s",
+            parsed.query_title,
+            parsed.match_status,
+            parsed.anidb_id,
+            parsed.match_candidates,
+        )
+        # Fuori dal dry run un titolo non sicuro non si sposta mai
+        if not DRY_RUN and parsed.match_status in ("da_confermare", "assente"):
+            raise ValueError(f"{parsed.match_status}: {parsed.query_title} {parsed.match_candidates}")
 
     return parsed

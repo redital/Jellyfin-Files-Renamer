@@ -14,6 +14,10 @@ class ParsedMedia(BaseModel):
     versione: str | None = None
     query_title: str | None = None
     is_special: bool = False
+    anidb_id: int | None = None
+    match_status: str | None = None
+    match_score: float | None = None
+    match_candidates: list[str] = Field(default_factory=list)
 
 
 class ScanStatus(BaseModel):
