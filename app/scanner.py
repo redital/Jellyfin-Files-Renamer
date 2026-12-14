@@ -24,6 +24,7 @@ from .config import (
 from .media import build_target_path, clean_parsed_media, clean_text_for_llm, discover_media_files
 from .models import ParsedMedia, ScanStatus
 from .ollama import ask_ollama, refine_for_anidb
+from .regex_parser import parse_with_regex
 from .storage import (
     errors_items,
     file_signature,
@@ -417,6 +418,11 @@ async def execute_pipeline(
         if step_name == "clean_input":
             file_name_for_llm = clean_text_for_llm(src.name) or src.name
         elif step_name == "llm_parse":
+            # Prima la regex, LLM solo se fallisce
+            parsed = parse_with_regex(category_hint, src)
+            if parsed is not None:
+                logger.info("Parsing con regex: '%s' -> %s", src.name, parsed.model_dump())
+                continue
             parsed = await ask_ollama(
                 client,
                 category_hint,
