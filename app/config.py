@@ -168,3 +168,21 @@ def load_runtime_config() -> dict[str, Any]:
         cfg["timeout_retries"] = OLLAMA_TIMEOUT_RETRIES
         cfg["retry_delay"] = OLLAMA_RETRY_DELAY
 
+
+
+    raw_pipeline = raw.get("pipeline")
+    if isinstance(raw_pipeline, list):
+        steps: list[dict[str, Any]] = []
+        for item in raw_pipeline:
+            if isinstance(item, str) and item.strip():
+                steps.append({"name": item.strip(), "enabled": True})
+            elif isinstance(item, dict) and isinstance(item.get("name"), str) and item["name"].strip():
+                step_entry = {k: v for k, v in item.items() if k != "enabled"}
+                step_entry["name"] = item["name"].strip()
+                step_entry["enabled"] = True if item.get("enabled") is None else bool(item["enabled"])
+                steps.append(step_entry)
+        if steps:
+            cfg["pipeline"] = steps
+
+
+    return cfg
