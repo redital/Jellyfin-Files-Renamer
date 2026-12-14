@@ -1,64 +1,106 @@
 from __future__ import annotations
 
+import logging
 import re
+from functools import lru_cache
 from pathlib import Path
-from typing import Literal
+from typing import Any, Literal
 
+from .config import DEFAULT_REGEX_PARSER_CONFIG
 from .media import strip_control_chars
 from .models import ParsedMedia
 
-# Solo formato downloader (_Ep_01_SUB_ITA) e formato con stagione/spazio (S2 07)
-_FILE_RE = re.compile(
-    r"^.+?"
-    r"(?:_Ep_|[_\s]+S(?P<file_season>\d+)[_\s]+)"
-    r"(?P<ep>\d+)"
-    r"(?:[_\s]+(?P<ver>SUB[_\s]ITA|ITA))?"
-    r"\.(?:mp4|mkv|avi)$",
-    re.IGNORECASE,
-)
-
-# Cartella "Titolo" oppure "Titolo N" (N = stagione, da 2 a 9)
-_FOLDER_RE = re.compile(r"^(?P<title>.+?)(?:(?<!No\.) (?P<season>[2-9]))?$")
-
-# Qualsiasi altra forma di cartella passa all'LLM (inclusi numeri romani non a fine riga e arc/arch)
-_UNSUPPORTED_RE = re.compile(
-    r"[()\[\]]"
-    r"|\b(?:part|parte|cour|season|stagione|ova|oav|ona|special|specials|extra|recap|movie|film|arc|arch)\b"
-    r"|\b(?:II|III|IV|V|VI)\b",
-    re.IGNORECASE,
-)
+logger = logging.getLogger("anime-renamer.regex")
 
 
-def parse_with_regex(category_hint: Literal["serie", "film"], src: Path) -> ParsedMedia | None:
+@lru_cache(maxsize=8)
+def _compile_rules(
+    file_patterns: tuple[str, ...],
+    file_exclude: str,
+    folder_pattern: str,
+    folder_exclude: str,
+) -> tuple[
+    tuple[re.Pattern[str], ...],
+    re.Pattern[str] | None,
+    re.Pattern[str],
+    re.Pattern[str] | None,
+]:
+    compiled_files = tuple(re.compile(p, re.IGNORECASE) for p in file_patterns)
+    compiled_file_excl = re.compile(file_exclude, re.IGNORECASE) if file_exclude else None
+    compiled_folder = re.compile(folder_pattern, re.IGNORECASE)
+    compiled_folder_excl = re.compile(folder_exclude, re.IGNORECASE) if folder_exclude else None
+    return compiled_files, compiled_file_excl, compiled_folder, compiled_folder_excl
+
+
+def _normalize_ver(raw: str | None) -> str | None:
+    if not raw:
+        return None
+    cleaned = re.sub(r"[_\-]+", " ", raw).strip().upper()
+    return cleaned or None
+
+
+def parse_with_regex(
+    category_hint: Literal["serie", "film"],
+    src: Path,
+    regex_cfg: dict[str, Any] | None = None,
+) -> ParsedMedia | None:
     """Restituisce None se il file non corrisponde ai formati supportati."""
-    if category_hint != "serie":
+    cfg = regex_cfg or DEFAULT_REGEX_PARSER_CONFIG
+    if not cfg.get("enabled", True) or category_hint != "serie":
         return None
 
-    # Evita falsi positivi su speciali/OAV o episodi doppi/frazionari (es. Ep_1-2, Ep_06.5, OAV)
-    if re.search(r"\b(?:oav|ova|special|sp)\b|\d+[-.]\d+", src.name, re.IGNORECASE):
+    try:
+        file_patterns, file_excl_re, folder_re, folder_excl_re = _compile_rules(
+            tuple(cfg.get("file_patterns") or DEFAULT_REGEX_PARSER_CONFIG["file_patterns"]),
+            str(cfg.get("file_exclude_pattern") or ""),
+            str(cfg.get("folder_pattern") or DEFAULT_REGEX_PARSER_CONFIG["folder_pattern"]),
+            str(cfg.get("folder_exclude_pattern") or ""),
+        )
+    except re.error as exc:
+        logger.error("Regex non valida nella configurazione: %s", exc)
         return None
 
-    file_match = _FILE_RE.match(src.name)
+    if file_excl_re and file_excl_re.search(src.name):
+        return None
+
+    file_match: re.Match[str] | None = None
+    for pat in file_patterns:
+        file_match = pat.match(src.name)
+        if file_match:
+            break
+
+    if not file_match:
+        return None
+
     folder = strip_control_chars(src.parent.name)
-    if not file_match or _UNSUPPORTED_RE.search(folder):
+    if folder_excl_re and folder_excl_re.search(folder):
         return None
 
-    folder_match = _FOLDER_RE.match(folder)
+    folder_match = folder_re.match(folder)
     if not folder_match:
         return None
 
-    # Priorità al nome cartella, poi al nome file (es. S2), altrimenti 1
-    season_str = folder_match.group("season") or file_match.group("file_season")
+    groups = folder_match.groupdict()
+    f_groups = file_match.groupdict()
 
-    raw_ver = file_match.group("ver")
-    versione = raw_ver.replace("_", " ").upper() if raw_ver else None
+    # Priorità stagione: cartella padre -> nome file -> 1
+    season_str = groups.get("season") or f_groups.get("file_season")
 
-    titolo = folder_match.group("title").rstrip(".").strip()
+    # Priorità versione: nome file -> cartella padre -> None
+    versione = _normalize_ver(f_groups.get("ver")) or _normalize_ver(groups.get("folder_ver"))
+
+    year_str = groups.get("year")
+    anno = int(year_str) if year_str else None
+
+    titolo = (groups.get("title") or "").rstrip(".").strip()
+    if not titolo:
+        return None
 
     return ParsedMedia(
         categoria="serie",
         titolo=titolo,
+        anno=anno,
         stagione=int(season_str or 1),
-        episodio=int(file_match.group("ep")),
+        episodio=int(f_groups["ep"]),
         versione=versione,
     )

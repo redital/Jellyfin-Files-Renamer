@@ -78,6 +78,19 @@ DEFAULT_ANIDB_USER_TEMPLATE = (
     "Attuali: categoria={categoria}, titolo={titolo}, stagione={stagione}, episodio={episodio}"
 )
 
+DEFAULT_REGEX_PARSER_CONFIG: dict[str, Any] = {
+    "enabled": True,
+    "file_patterns": [
+        r"^.+?_Ep_(?P<ep>\d+)(?:[_\s]+(?P<ver>SUB[_\s]ITA|DUB[_\s]ITA|ITA))?\.(?:mp4|mkv|avi|m4v|webm)$",
+        r"^.+?[_\s\.\-\]]S(?P<file_season>\d{1,2})E(?P<ep>\d{1,3})(?:[_\s\.\-\[]+(?P<ver>SUB[_\s\-]ITA|DUB[_\s\-]ITA|ITA))?.*?\.(?:mp4|mkv|avi|m4v|webm)$",
+        r"^.+?[_\s]+S(?P<file_season>\d{1,2})[_\s]+(?P<ep>\d{1,3})(?:[_\s]+(?P<ver>SUB[_\s]ITA|DUB[_\s]ITA|ITA))?\.(?:mp4|mkv|avi|m4v|webm)$",
+    ],
+    "file_exclude_pattern": r"\b(?:oav|ova|special|sp|epilogue|prologue)\b|\d+[-.]\d+",
+    "folder_pattern": r"^(?P<title>.+?)(?:(?<!No\.) (?P<season>[2-9]))?(?:\s*\((?P<year>(?:19|20)\d{2})\))?(?:\s*\((?P<folder_ver>SUB[_\s]?ITA|DUB[_\s]?ITA|ITA)\))?$",
+    "folder_exclude_pattern": r"[\[\]]|\b(?:part|parte|cour|season|stagione|ova|oav|ona|special|specials|extra|recap|movie|film|arc|arch|final)\b|\b(?:II|III|IV|V|VI)\b",
+}
+
+
 DEFAULT_PIPELINE: list[dict[str, Any]] = [
     {"name": "clean_input", "enabled": True},
     {"name": "llm_parse", "enabled": True},
@@ -102,6 +115,7 @@ def load_runtime_config() -> dict[str, Any]:
         "user_template": DEFAULT_USER_TEMPLATE,
         "few_shot": [],
         "options": dict(DEFAULT_OLLAMA_OPTIONS),
+        "regex_parser": dict(DEFAULT_REGEX_PARSER_CONFIG),
         "pipeline": [dict(step) for step in DEFAULT_PIPELINE],
         "config_status": _default_config_status(),
     }
@@ -129,6 +143,18 @@ def load_runtime_config() -> dict[str, Any]:
     cfg["config_status"]["loaded_from_file"] = True
     cfg["config_status"]["used_fallback"] = False
     cfg["config_status"]["error"] = None
+
+    regex_cfg = raw.get("regex_parser")
+    if isinstance(regex_cfg, dict):
+        if "enabled" in regex_cfg and regex_cfg["enabled"] is not None:
+            cfg["regex_parser"]["enabled"] = bool(regex_cfg["enabled"])
+        if isinstance(regex_cfg.get("file_patterns"), list):
+            patterns = [p.strip() for p in regex_cfg["file_patterns"] if isinstance(p, str) and p.strip()]
+            if patterns:
+                cfg["regex_parser"]["file_patterns"] = patterns
+        for key in ("file_exclude_pattern", "folder_pattern", "folder_exclude_pattern"):
+            if isinstance(regex_cfg.get(key), str) and regex_cfg[key].strip():
+                cfg["regex_parser"][key] = regex_cfg[key].strip()
 
     prompt_cfg = raw.get("prompt")
     if isinstance(prompt_cfg, dict):
