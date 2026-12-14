@@ -36,6 +36,16 @@ _NOISE_VERSION_VALUES = {
     "DSNP",
 }
 
+_FOLDER_TAG_RE = re.compile(
+    r"\s*(?:\((?:(?:19|20)\d{2}|SUB[_\s]?ITA|DUB[_\s]?ITA|ITA)\))+$", re.IGNORECASE
+)
+
+
+def folder_query_title(src: Path) -> str:
+    """Titolo da cercare: nome cartella intero, senza solo anno e lingua finali."""
+    return _FOLDER_TAG_RE.sub("", strip_control_chars(src.parent.name)).rstrip(". ").strip()
+
+
 _RELEASE_BRACKET_RE = re.compile(r"\[[^\]]*\]")
 _HANDLE_RE = re.compile(r"@\w+")
 _TECH_TOKENS_RE = re.compile(
@@ -212,7 +222,7 @@ def clean_parsed_media(
             parsed.versione = v
 
     if parsed.categoria == "serie" and src is not None:
-        combined_raw = f"{src.parent.name} {src.stem}"
+        combined_raw = f"{src.parent.name} {src.stem}".replace("_", " ")
         has_special = bool(
             _SPECIAL_MARKER_RE.search(combined_raw)
             or _DECIMAL_EP_RE.search(src.stem)
@@ -229,6 +239,8 @@ def clean_parsed_media(
             parsed.stagione = 0
         elif parsed.stagione is None or parsed.stagione < 1:
             parsed.stagione = 1
+        parsed.is_special = has_special
+        parsed.query_title = parsed.query_title or folder_query_title(src) or None
 
 
     return parsed

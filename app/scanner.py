@@ -419,7 +419,7 @@ async def execute_pipeline(
             file_name_for_llm = clean_text_for_llm(src.name) or src.name
         elif step_name == "llm_parse":
             # Prima la regex, LLM solo se fallisce
-            parsed = parse_with_regex(category_hint, src)
+            parsed = parse_with_regex(category_hint, src, runtime_cfg.get("regex_parser"))
             if parsed is not None:
                 logger.info("Parsing con regex: '%s' -> %s", src.name, parsed.model_dump())
                 continue

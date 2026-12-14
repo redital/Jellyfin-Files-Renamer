@@ -12,6 +12,8 @@ class ParsedMedia(BaseModel):
     episodio: int | None = Field(default=None, ge=0)
     titolo_episodio: str | None = None
     versione: str | None = None
+    query_title: str | None = None
+    is_special: bool = False
 
 
 class ScanStatus(BaseModel):
