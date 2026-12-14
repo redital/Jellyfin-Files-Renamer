@@ -9,33 +9,6 @@ from typing import Literal
 from .config import FILM_DIR, QUARANTINE_DIR, SERIE_DIR, VIDEO_EXTENSIONS, logger
 from .models import ParsedMedia
 
-_NOISE_VERSION_VALUES = {
-    "MP4",
-    "MKV",
-    "AVI",
-    "M4V",
-    "WEBM",
-    "1080P",
-    "720P",
-    "480P",
-    "2160P",
-    "4K",
-    "X264",
-    "X265",
-    "HEVC",
-    "H264",
-    "H265",
-    "WEB-DL",
-    "WEBDL",
-    "BLURAY",
-    "BDRIP",
-    "CR",
-    "VVVVID",
-    "NF",
-    "AMZN",
-    "DSNP",
-}
-
 _FOLDER_TAG_RE = re.compile(
     r"\s*(?:\((?:(?:19|20)\d{2}|SUB[_\s]?ITA|DUB[_\s]?ITA|ITA)\))+$", re.IGNORECASE
 )
@@ -44,6 +17,16 @@ _FOLDER_TAG_RE = re.compile(
 def folder_query_title(src: Path) -> str:
     """Titolo da cercare: nome cartella intero, senza solo anno e lingua finali."""
     return _FOLDER_TAG_RE.sub("", strip_control_chars(src.parent.name)).rstrip(". ").strip()
+
+
+def detect_version(src: Path) -> str:
+    """ITA se indicato nel file o nella cartella, altrimenti SUB ITA."""
+    name = re.sub(r"[_\-.]+", " ", src.stem).upper()
+    if re.search(r"\bSUB ?ITA\b", name):
+        return "SUB ITA"
+    if re.search(r"\bITA\b", name) or re.search(r"\((?:DUB[_\s]?)?ITA\)", src.parent.name, re.IGNORECASE):
+        return "ITA"
+    return "SUB ITA"
 
 
 _RELEASE_BRACKET_RE = re.compile(r"\[[^\]]*\]")
@@ -182,48 +165,9 @@ def clean_parsed_media(
 ) -> ParsedMedia:
     parsed.titolo = strip_control_chars(parsed.titolo)
 
-    if category_hint == "serie" and src is not None:
-        parent_clean = strip_control_chars(src.parent.name)
-        if parent_clean and not re.match(r"^(serie|film|season\s*\d+)$", parent_clean, flags=re.IGNORECASE):
-            if parsed.titolo.lower() == parent_clean.lower():
-                parsed.titolo = parent_clean
-
-    if parsed.titolo_episodio:
-        ep_title = strip_control_chars(parsed.titolo_episodio)
-        series_lower = parsed.titolo.strip().lower()
-        ep_lower = ep_title.lower()
-        stem_lower = src.stem.lower() if src else ""
-
-        if (
-            not ep_title
-            or ep_lower == series_lower
-            or (stem_lower and ep_lower == stem_lower)
-            or re.search(r"\b\d{1,2}x\d{1,3}\b", ep_lower)
-            or re.search(r"\bs\d{1,2}e\d{1,3}\b", ep_lower)
-            or re.match(r"^(episodio|episode|ep)[_\s.-]*\d+(?:\.\d+)?(?:\s+end)?$", ep_lower)
-            or re.match(r"^[a-z0-9_-]*ep[_\s.-]*\d+(?:\.\d+)?(?:[_\s.-]*(sub|dub|ita|eng|jap))*$", ep_lower)
-            or re.match(r"^cafe[_\s.-]*\d+$", ep_lower)
-            or ep_lower in {"sub ita", "dub ita", "ita", "ova", "oav", "ona", "13 end"}
-        ):
-            parsed.titolo_episodio = None
-        else:
-            parsed.titolo_episodio = ep_title
-
-    if parsed.versione:
-        raw_v = strip_control_chars(parsed.versione)
-        v = re.sub(r"\s+", " ", raw_v.upper()).strip("[]")
-        if v.startswith("@") or "X264" in v or "X265" in v or v in _NOISE_VERSION_VALUES:
-            parsed.versione = None
-        elif v in {"SUB", "SUB-ITA", "SUB_ITA", "SUB ITA"} or "SUB ITA" in v:
-            parsed.versione = "SUB ITA"
-        elif v in {"DUB", "DUB-ITA", "DUB_ITA", "DUB ITA"} or "DUB ITA" in v:
-            parsed.versione = "DUB ITA"
-        elif v in {"ITA", "ENG", "JAP"}:
-            parsed.versione = v
-
     if parsed.categoria == "serie" and src is not None:
         combined_raw = f"{src.parent.name} {src.stem}".replace("_", " ")
-        has_special = bool(
+        has_special = parsed.is_special or bool(
             _SPECIAL_MARKER_RE.search(combined_raw)
             or _DECIMAL_EP_RE.search(src.stem)
             or re.search(r"\bs\d{1,2}e0{1,2}\b", src.stem, flags=re.IGNORECASE)
@@ -235,6 +179,9 @@ def clean_parsed_media(
             inferred = _infer_episode_from_stem(src.stem, allow_zero=has_special)
             if inferred is not None:
                 parsed.episodio = inferred
+        # Special senza numero (es. "Another Epilogue"): vale come episodio 1
+        if has_special and parsed.episodio is None:
+            parsed.episodio = 1
         if has_special:
             parsed.stagione = 0
         elif parsed.stagione is None or parsed.stagione < 1:

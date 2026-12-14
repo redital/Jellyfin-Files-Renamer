@@ -29,8 +29,11 @@ class ScanStatus(BaseModel):
     current_file: str | None = None
     last_error: str | None = None
 
-class AniDBParsed(BaseModel):
-    categoria: Literal["serie", "film"]
-    titolo: str = Field(..., min_length=1)
-    stagione: int | None = Field(default=None, ge=0)
+
+class LLMSerie(BaseModel):
     episodio: int | None = Field(default=None, ge=0)
+    speciale: bool = False
+
+
+class LLMFilm(BaseModel):
+    titolo: str = Field(..., min_length=1)

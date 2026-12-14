@@ -23,7 +23,7 @@ from .config import (
 
 from .media import build_target_path, clean_parsed_media, clean_text_for_llm, discover_media_files
 from .models import ParsedMedia, ScanStatus
-from .ollama import ask_ollama, refine_for_anidb
+from .ollama import ask_ollama
 from .regex_parser import parse_with_regex
 from .storage import (
     errors_items,
@@ -429,17 +429,6 @@ async def execute_pipeline(
                 src,
                 runtime_cfg,
                 file_name_override=file_name_for_llm,
-                apply_clean=False,
-            )
-        elif step_name == "anidb_refine":
-            if parsed is None:
-                raise ValueError("Step 'anidb_refine' configurato prima di 'llm_parse'")
-            parsed = await refine_for_anidb(
-                client,
-                src,
-                parsed,
-                runtime_cfg,
-                category_hint=category_hint,
                 apply_clean=False,
             )
         elif step_name == "clean_output":

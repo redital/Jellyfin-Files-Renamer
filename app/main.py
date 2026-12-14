@@ -266,7 +266,6 @@ async def reload_config() -> dict[str, Any]:
         "exists": CONFIG_FILE.exists(),
         "options": cfg["options"],
         "pipeline": cfg["pipeline"],
-        "anidb_step": cfg["anidb_step"],
         "few_shot_count": len(cfg["few_shot"]),
         "few_shot": cfg["few_shot"],
         "system_prompt": cfg["system_prompt"],
