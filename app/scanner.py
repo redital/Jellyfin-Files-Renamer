@@ -450,7 +450,7 @@ async def execute_pipeline(
 
     search_cfg = runtime_cfg.get("anidb_search") or {}
     if search_cfg.get("enabled", True):
-        parsed = await asyncio.to_thread(identify, parsed, search_cfg)
+        parsed = await identify, parsed, search_cfg
         logger.info(
             "AniDB '%s' -> %s %s %s",
             parsed.query_title,
