@@ -15,8 +15,8 @@ _FOLDER_TAG_RE = re.compile(
 
 
 def folder_query_title(src: Path) -> str:
-    """Titolo da cercare: nome cartella intero, senza solo anno e lingua finali."""
-    return _FOLDER_TAG_RE.sub("", strip_control_chars(src.parent.name)).rstrip(". ").strip()
+    """Titolo da cercare: nome cartella ripulito (vedi clean_query_title)."""
+    return clean_query_title(src.parent.name)
 
 
 _AUDIO_TAG_RE = re.compile(r"\b(?:(?:aac|ddp?\+?|dts|ac3|opus)\s?)?[257]\.[01]\b|\b[hx][ .]?26[45]\b", re.IGNORECASE)
@@ -77,6 +77,45 @@ def clean_text_for_llm(text: str) -> str:
     cleaned = _HANDLE_RE.sub(" ", cleaned)
     cleaned = _TECH_TOKENS_RE.sub(" ", cleaned)
     return re.sub(r"\s+", " ", cleaned).strip(" -_")
+
+
+_QUERY_EP_RE = re.compile(r"\b(?:ep|episodio)[\s._-]*\d+\b", re.IGNORECASE)
+_QUERY_RIP_RE = re.compile(r"\b(?:bd|bdmv|dvd)\b", re.IGNORECASE)
+# Marcatore di special in coda (anche tra parentesi). Stesse parole di _SPECIAL_MARKER_RE:
+# is_special lo ricava clean_parsed_media dal nome cartella originale, quindi non si perde.
+_QUERY_TRAILING_SPECIAL_RE = re.compile(
+    r"(?<=\S)[\s._-]*[(\[]?\b(?:ova|oav|ona|special|sp|extra|recap|gekijouban)\b[)\]]?\s*$",
+    re.IGNORECASE,
+)
+_CAMEL_RE = re.compile(r"(?<=[a-z])(?=[A-Z])")
+
+
+def clean_query_title(name: str) -> str:
+    """Nome cartella -> titolo da cercare su AniDB.
+
+    Toglie: residui tipo 'Ep 01', tag tecnici e 'BD', anno/lingua finali, marcatori di special in coda
+    (OVA, Special...). Separa il CamelCase solo nei nomi attaccati ('PerfectBlue' -> 'Perfect Blue').
+    Se la pulizia svuota il nome, restituisce il nome originale.
+    """
+    base = strip_control_chars(name)
+    s = base
+    for rx in (_QUERY_EP_RE, _TECH_TOKENS_RE, _QUERY_RIP_RE):
+        s = rx.sub(" ", s)
+    if s != base:
+        s = re.sub(r"\s+", " ", s).strip(" -_.")
+
+    for _ in range(3):
+        prev = s
+        s = _FOLDER_TAG_RE.sub("", s).rstrip(". ").strip()
+        stripped = _QUERY_TRAILING_SPECIAL_RE.sub("", s)
+        if stripped != s:
+            s = stripped.rstrip(" -_.").strip()
+        if s == prev:
+            break
+
+    if s and not re.search(r"[\s_.\-]", s):
+        s = _CAMEL_RE.sub(" ", s)
+    return s or base
 
 
 def sanitize_name(name: str) -> str:

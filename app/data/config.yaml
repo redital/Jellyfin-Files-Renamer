@@ -1,51 +1,59 @@
+# ESEMPIO: mostra i campi supportati.
 ollama:
-  temperature: 0.1
-  top_p: 0.1
-  num_predict: 120
-  timeout_retries: 2
-  retry_delay: 2.0
-
-prompt:
-  system: |
-    Sei un parser di nomi file anime per Jellyfin. Rispondi ESCLUSIVAMENTE con un oggetto JSON valido.
-    Regole:
-    - categoria: "serie" o "film"
-    - titolo: nome anime pulito senza tag fansub, codici episodio o risoluzione
-    - anno: anno a 4 cifre solo se presente, altrimenti null
-    - stagione: numero stagione (default 1 per serie, null per film)
-    - episodio: numero episodio (intero per serie, null per film)
-    - titolo_episodio: null a meno che non ci sia un vero titolo episodio testuale (mai codici tipo 1x02, S02E01, Ep 04 o il titolo serie)
-    - versione: es. "SUB ITA", "DUB ITA", "ITA", oppure null
-  user_template: |
-    Categoria cartella: {category_hint}
-    Cartella padre: {parent_folder}
-    Nome file: {file_name}
-  few_shot: []
-
-anidb_step:
-  enabled: true
-  model: qwen2.5:3b
   options:
     temperature: 0.1
     top_p: 0.1
-    num_predict: 140
-  system_prompt: |
-    Sei un normalizzatore di metadati anime per Jellyfin con plugin AniDB.
-    Rispondi ESCLUSIVAMENTE con un oggetto JSON valido, senza testo aggiuntivo.
-    Regole AniDB:
-    - titolo: nome serie o film pulito e riconoscibile su AniDB, coerente con la cartella padre quando affidabile.
-    - stagione: intero per serie (0 per OVA/OAV/Special/Extra, 1 default), null per film.
-    - episodio: numero intero dell'episodio su AniDB, null per film.
-    - titolo_episodio: null a meno che non ci sia un vero titolo testuale dell'episodio (mai sigle/codici).
-    - anno: anno a 4 cifre solo se presente/certo, altrimenti null.
-    - versione: mantieni solo lingua/sottotitoli (es. "SUB ITA", "DUB ITA") o null.
+    num_predict: 256  
+  timeout_retries: 2  # supportato dal codice (default: 2)
+  retry_delay: 2.0    # supportato dal codice (default: 2.0)
+
+regex_parser:
+  enabled: true
+  # Pattern applied in order; the first matching pattern wins.
+  # Available named groups:
+  #   - ep (required): episode number
+  #   - file_season (optional): season number from filename (non usata: la stagione la decide il mapping)
+  #   - ver (optional): version/language string
+  file_patterns:
+    # 1. Formato Downloader standard (es. Bleach_Ep_125_ITA.mp4, Himesama_Ep_01_SUB_ITA.mp4)
+    - '^.+?_Ep_(?P<ep>\d+)(?:[_\s]+(?P<ver>SUB[_\s]ITA|DUB[_\s]ITA|ITA))?\.(?:mp4|mkv|avi|m4v|webm)$'
+    # 2. Formato SxxExx standard (es. [NF] Blue Box S01E01.mp4, [CR] Title S01E02 [SUB ITA].mkv)
+    - '^.+?[_\s\.\-\]]S(?P<file_season>\d{1,2})E(?P<ep>\d{1,3})(?:[_\s\.\-\[]+(?P<ver>SUB[_\s\-]ITA|DUB[_\s\-]ITA|ITA))?.*?\.(?:mp4|mkv|avi|m4v|webm)$'
+    # 3. Formato Sx 0x con spazio (es. Akagami no Shirayuki-hime S2 01.mp4)
+    - '^.+?[_\s]+S(?P<file_season>\d{1,2})[_\s]+(?P<ep>\d{1,3})(?:[_\s]+(?P<ver>SUB[_\s]ITA|DUB[_\s]ITA|ITA))?\.(?:mp4|mkv|avi|m4v|webm)$'
+    # 4. Formato [S01.E06] con separatore tra S ed E (es. Goblin Slayer [S01.E06] Titolo.mkv)
+    #    Dai pattern 4-6 la versione e' cercata in coda al nome (prima dell'estensione).
+    - '^.+?[\[_\s\.\-\(]S(?P<file_season>\d{1,2})[\s_\.\-]+E(?P<ep>\d{1,3})(?![\dA-Za-z])(?:.*?[_\s\.\-\[\(](?P<ver>SUB[_\s\-]?ITA|DUB[_\s\-]?ITA|ITA)(?=[\]\)\s]*\.(?:mp4|mkv|avi|m4v|webm)$))?.*\.(?:mp4|mkv|avi|m4v|webm)$'
+    # 5. Formato NxNN (es. Love_Live!_01x04.mp4, Akashic_Records_1x01_SUB_ITA.mp4)
+    - '^.+?[_\s\.\-\[\(](?P<file_season>\d{1,2})x(?P<ep>\d{1,3})(?![\dA-Za-z])(?:.*?[_\s\.\-\[\(](?P<ver>SUB[_\s\-]?ITA|DUB[_\s\-]?ITA|ITA)(?=[\]\)\s]*\.(?:mp4|mkv|avi|m4v|webm)$))?.*\.(?:mp4|mkv|avi|m4v|webm)$'
+    # 6. Formato "NN - Titolo" (es. 06 - Titolo episodio.mkv). Se il titolo della serie inizia
+    #    con lo stesso numero (es. "86") il codice scarta il match e decide l'LLM.
+    - '^(?P<ep>\d{1,3})(?!\d)[\s_]*-[\s_]+(?=\S)(?:.*?[_\s\.\-\[\(](?P<ver>SUB[_\s\-]?ITA|DUB[_\s\-]?ITA|ITA)(?=[\]\)\s]*\.(?:mp4|mkv|avi|m4v|webm)$))?.*\.(?:mp4|mkv|avi|m4v|webm)$'
+
+  # File da scartare dalla regex e mandare all'LLM (OAV, Special, episodi doppi/frazionari 1-2 o 06.5)
+  file_exclude_pattern: '\b(?:oav|ova|special|sp|epilogue|prologue)\b|\d+[-.]\d+'
+
+# File senza cifre (tolti i tag tecnici): in DA_CONFERMARE senza chiamare l'LLM
+prefilter:
+  enabled: true
+
+# Ricerca su AniDB (dump titoli + anime-list). Soglie da tarare sui dry run.
+anidb_search:
+  enabled: true
+  enable_suffix_variants: true  # "titolo 2" -> "2nd season", "season 2", "ii"
+  min_score: 0.90
+  min_gap: 0.05
+  enable_llm_fallback: false    # la scelta dell'LLM e' solo un suggerimento, mai applicata da sola
+
+prompt:
+  system: ""        # vuoto = default del codice
+  user_template: ""  # vuoto = default del codice
+  few_shot: []        # lista di {user: ..., assistant: ...}
 
 pipeline:
   - name: clean_input
     enabled: true
   - name: llm_parse
-    enabled: true
-  - name: anidb_refine
     enabled: true
   - name: clean_output
     enabled: true

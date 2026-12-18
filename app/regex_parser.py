@@ -68,12 +68,18 @@ def parse_with_regex(
         return None
 
     groups = file_match.groupdict()
+    ep = int(groups["ep"])
+    # Pattern "NN - Titolo": se anche il titolo della serie inizia con quel numero (es. "86"),
+    # non e' l'episodio: lascia decidere all'LLM
+    if file_match.start("ep") == 0 and re.match(rf"0*{ep}(?!\d)", title):
+        return None
+
     folder_ver = "ITA" if _ITA_TAG_RE.search(strip_control_chars(src.parent.name)) else None
 
     return ParsedMedia(
         categoria="serie",
         titolo=title,
         query_title=title,
-        episodio=int(groups["ep"]),
+        episodio=ep,
         versione=_normalize_ver(groups.get("ver")) or folder_ver or "SUB ITA",
     )
